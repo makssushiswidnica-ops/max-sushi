@@ -62,6 +62,7 @@ import {
   TrendingUp,
   Award,
   Users,
+  UserCheck,
   ArrowUpRight,
   Gift,
   Bell,
@@ -299,6 +300,40 @@ export default function AdminPage() {
   // Налаштування доставки та маркетингу
   const storeSettings = useSettingsStore();
   const updateSettings = useSettingsStore((s) => s.updateSettings);
+
+  // Клієнтська база (зареєстровані користувачі та гості з Supabase)
+  const [customerBaseCounts, setCustomerBaseCounts] = useState<{ registered: number; guests: number; isLoading: boolean }>({
+    registered: 0,
+    guests: 0,
+    isLoading: true,
+  });
+
+  const loadCustomerBaseCounts = async () => {
+    setCustomerBaseCounts((prev) => ({ ...prev, isLoading: true }));
+    if (!isSupabaseConfigured) {
+      let localGuests = 0;
+      try {
+        const raw = localStorage.getItem('max-sushi-guests-db');
+        if (raw) localGuests = JSON.parse(raw).length;
+      } catch {}
+      setCustomerBaseCounts({ registered: 0, guests: localGuests, isLoading: false });
+      return;
+    }
+    try {
+      const [custRes, guestRes] = await Promise.all([
+        supabase.from('customers').select('id', { count: 'exact', head: true }),
+        supabase.from('guests').select('id', { count: 'exact', head: true }),
+      ]);
+      setCustomerBaseCounts({
+        registered: custRes.count ?? 0,
+        guests: guestRes.count ?? 0,
+        isLoading: false,
+      });
+    } catch (e) {
+      console.warn('Failed to load customer base counts:', e);
+      setCustomerBaseCounts((prev) => ({ ...prev, isLoading: false }));
+    }
+  };
 
   const [mktCityThreshold, setMktCityThreshold] = useState<number>(storeSettings.cityFreeThreshold);
   const [mktCityFee, setMktCityFee] = useState<number>(storeSettings.cityStandardFee);
@@ -1797,25 +1832,21 @@ export default function AdminPage() {
     const deliveryPercent = ordersCount > 0 ? Math.round((deliveryCount / ordersCount) * 100) : 0;
     const pickupPercent = ordersCount > 0 ? 100 - deliveryPercent : 0;
 
-    // Способи оплати
+    // Способи оплати (2 активні способи: Безготівковий (BLIK / Термінал) та Готівка)
     const paymentStats = {
-      blik: { count: 0, sum: 0, label: 'BLIK онлайн' },
+      blik: { count: 0, sum: 0, label: 'Безготівковий' },
       cash: { count: 0, sum: 0, label: 'Готівка' },
-      card: { count: 0, sum: 0, label: 'Картка / термінал' },
     };
 
     validOrders.forEach((o) => {
       const pm = (o.payment_method || o.paymentMethod || '').toLowerCase();
       const amount = Number(o.total) || 0;
-      if (pm.includes('blik')) {
-        paymentStats.blik.count += 1;
-        paymentStats.blik.sum += amount;
-      } else if (pm.includes('cash') || pm.includes('gotowka') || pm.includes('готівка')) {
+      if (pm.includes('cash') || pm.includes('gotowka') || pm.includes('готівка')) {
         paymentStats.cash.count += 1;
         paymentStats.cash.sum += amount;
       } else {
-        paymentStats.card.count += 1;
-        paymentStats.card.sum += amount;
+        paymentStats.blik.count += 1;
+        paymentStats.blik.sum += amount;
       }
     });
 
@@ -1958,6 +1989,7 @@ export default function AdminPage() {
     if (session) {
       loadMenu();
       loadOrders();
+      loadCustomerBaseCounts();
 
       const channel = supabase
         .channel('admin_orders_channel')
@@ -1989,6 +2021,12 @@ export default function AdminPage() {
       };
     }
   }, [session]);
+
+  useEffect(() => {
+    if (activeTab === 'stats') {
+      loadCustomerBaseCounts();
+    }
+  }, [activeTab]);
 
   // Обробник входу із захистом від перебору пароля (brute-force) та перевіркою прав
   const handleLogin = async (e: React.FormEvent) => {
@@ -5025,11 +5063,14 @@ export default function AdminPage() {
                 {/* Кнопка оновлення на мобільному поруч із заголовком, щоб не тіснити вкладки періоду */}
                 <button
                   type="button"
-                  onClick={() => loadOrders(true)}
+                  onClick={() => {
+                    loadOrders(true);
+                    loadCustomerBaseCounts();
+                  }}
                   title="Оновити дані"
                   className="sm:hidden p-2 text-zinc-400 hover:text-white transition-colors cursor-pointer rounded-lg hover:bg-white/5 active:scale-95 shrink-0 -mr-1"
                 >
-                  <RefreshCw className={cn('w-4 h-4', isLoadingOrders && 'animate-spin text-[#e50914]')} />
+                  <RefreshCw className={cn('w-4 h-4', (isLoadingOrders || customerBaseCounts.isLoading) && 'animate-spin text-[#e50914]')} />
                 </button>
               </div>
 
@@ -5076,11 +5117,14 @@ export default function AdminPage() {
                 <div className="hidden sm:block h-5 w-[1px] bg-white/10 mx-2 shrink-0" />
                 <button
                   type="button"
-                  onClick={() => loadOrders(true)}
+                  onClick={() => {
+                    loadOrders(true);
+                    loadCustomerBaseCounts();
+                  }}
                   title="Оновити дані"
                   className="hidden sm:flex p-1.5 text-zinc-400 hover:text-white transition-colors cursor-pointer rounded-lg hover:bg-white/5 active:scale-95 shrink-0"
                 >
-                  <RefreshCw className={cn('w-4 h-4', isLoadingOrders && 'animate-spin text-[#e50914]')} />
+                  <RefreshCw className={cn('w-4 h-4', (isLoadingOrders || customerBaseCounts.isLoading) && 'animate-spin text-[#e50914]')} />
                 </button>
               </div>
             </div>
@@ -5180,13 +5224,19 @@ export default function AdminPage() {
                     {statsData.uniqueClientsCount}
                   </div>
                 </div>
-                <div className="text-[10px] sm:text-[11px] mt-2 flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-white/5">
-                  <span className="px-1.5 py-0.5 rounded-md bg-red-500/10 border border-red-500/20 text-red-400 font-medium whitespace-nowrap">
-                    {statsData.deliveryPercent}% курʼєр
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-400 font-medium whitespace-nowrap">
-                    {statsData.pickupPercent}% самовивіз
-                  </span>
+                <div className="mt-2 pt-1.5 border-t border-white/5 space-y-1.5">
+                  <div className="text-[10px] sm:text-[11px] flex flex-wrap items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded-md bg-red-500/10 border border-red-500/20 text-red-400 font-medium whitespace-nowrap">
+                      {statsData.deliveryPercent}% курʼєр ({statsData.deliveryCount})
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-400 font-medium whitespace-nowrap">
+                      {statsData.pickupPercent}% самовивіз ({statsData.pickupCount})
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden flex">
+                    <div style={{ width: `${statsData.deliveryPercent}%` }} className="h-full bg-[#e50914] transition-all" />
+                    <div style={{ width: `${statsData.pickupPercent}%` }} className="h-full bg-blue-500 transition-all" />
+                  </div>
                 </div>
               </div>
             </div>
@@ -5477,126 +5527,186 @@ export default function AdminPage() {
 
             {/* Нижній блок: Способи оплати та Спосіб отримання (розміщені під піковими годинами) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full min-w-0 max-w-full">
-              {/* 1. Способи оплати (без зірочки для BLIK) */}
-              <div className="bg-[#0f0f17] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4 w-full min-w-0 overflow-hidden">
-                <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                    Способи оплати
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Структура платежів за обраний період
-                  </p>
-                </div>
+              {/* 1. Способи оплати */}
+              {(() => {
+                const totalPaidSum = statsData.paymentStats.blik.sum + statsData.paymentStats.cash.sum;
+                const blikPercent = totalPaidSum > 0 ? Math.round((statsData.paymentStats.blik.sum / totalPaidSum) * 100) : 0;
+                const cashPercent = totalPaidSum > 0 ? 100 - blikPercent : 0;
 
-                <div className="space-y-3">
-                  {[
-                    {
-                      key: 'blik',
-                      label: 'BLIK онлайн',
-                      customBadge: (
-                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-black text-white border border-white/80 tracking-wider inline-flex items-center justify-center shadow-sm">
-                          BLIK
+                return (
+                  <div className="bg-[#0f0f17] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4 flex flex-col justify-between w-full min-w-0 overflow-hidden">
+                    <div>
+                      <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                        Способи оплати
+                      </h3>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        Структура платежів за обраний період
+                      </p>
+                    </div>
+
+                    <div className="space-y-3 my-auto">
+                      {[
+                        {
+                          key: 'blik',
+                          label: 'Безготівковий',
+                          subDetails: (
+                            <div className="flex flex-col gap-1 text-[11px] text-zinc-400 mt-1.5">
+                              <span className="inline-flex items-center gap-1.5">
+                                <CreditCard className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                                <span>Термінал (карта)</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-black text-white leading-none tracking-wider">
+                                  BLIK
+                                </span>
+                                <span>BLIK</span>
+                              </span>
+                            </div>
+                          ),
+                          data: statsData.paymentStats.blik,
+                          itemPercent: blikPercent,
+                        },
+                        {
+                          key: 'cash',
+                          label: 'Готівка',
+                          icon: <Banknote className="w-4 h-4 text-emerald-400 shrink-0" />,
+                          data: statsData.paymentStats.cash,
+                          itemPercent: cashPercent,
+                        },
+                      ].map((m) => {
+                        return (
+                          <div key={m.key} className="p-3 rounded-xl bg-[#14141f] border border-white/5 space-y-2">
+                            <div className="flex items-start justify-between text-xs gap-2">
+                              <div className="min-w-0">
+                                <span className="flex items-center gap-2 font-bold text-zinc-300">
+                                  {'icon' in m && m.icon}
+                                  <span>{m.label}</span>
+                                </span>
+                                {m.subDetails}
+                              </div>
+                              <span className="font-mono font-bold text-white shrink-0 text-right">
+                                {formatPrice(m.data.sum, 'pl')}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
+                              <span>{m.data.count} замовлень</span>
+                              <span>{m.itemPercent}% від виручки</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Загальна шкала співвідношення способів оплати */}
+                    <div className="space-y-1.5 pt-2 border-t border-white/5">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                        <span className="flex items-center gap-1.5 text-zinc-300">
+                          <span className="w-2 h-2 rounded-full bg-blue-500" />
+                          Безготівковий ({blikPercent}%)
                         </span>
-                      ),
-                      bar: 'bg-white',
-                      data: statsData.paymentStats.blik,
-                    },
-                    {
-                      key: 'cash',
-                      label: 'Готівка',
-                      customBadge: <Banknote className="w-4 h-4 text-emerald-400" />,
-                      bar: 'bg-emerald-500',
-                      data: statsData.paymentStats.cash,
-                    },
-                    {
-                      key: 'card',
-                      label: 'Картка / термінал курʼєру',
-                      customBadge: <CreditCard className="w-4 h-4 text-blue-400" />,
-                      bar: 'bg-blue-500',
-                      data: statsData.paymentStats.card,
-                    },
-                  ].map((m) => {
-                    const percent = statsData.totalRevenue > 0 ? Math.round((m.data.sum / statsData.totalRevenue) * 100) : 0;
-
-                    return (
-                      <div key={m.key} className="p-3 rounded-xl bg-[#14141f] border border-white/5 space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-2 font-bold text-zinc-300">
-                            {m.customBadge}
-                            <span>{m.label}</span>
-                          </span>
-                          <span className="font-mono font-bold text-white">
-                            {formatPrice(m.data.sum, 'pl')}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                          <span>{m.data.count} замовлень</span>
-                          <span>{percent}% від виручки</span>
-                        </div>
-
-                        <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                          <div style={{ width: `${percent}%` }} className={cn('h-full rounded-full', m.bar)} />
-                        </div>
+                        <span className="flex items-center gap-1.5 text-zinc-300">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                          Готівка ({cashPercent}%)
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 2. Спосіб отримання (Доставка курʼєром vs Самовивіз) */}
-              <div className="bg-[#0f0f17] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4 flex flex-col justify-between w-full min-w-0 overflow-hidden">
-                <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                    Спосіб отримання
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 mt-0.5">
-                    Розподіл між доставкою курʼєром та самовивозом
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3.5 my-auto">
-                  <div className="p-4 rounded-xl bg-[#14141f] border border-white/5 space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-bold text-zinc-300">
-                      <div className="w-7 h-7 rounded-lg bg-red-500/10 border border-red-500/20 flex items-center justify-center text-[#e50914]">
-                        <Truck className="w-4 h-4" />
+                      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden flex">
+                        <div style={{ width: `${blikPercent}%` }} className="h-full bg-blue-500 transition-all" />
+                        <div style={{ width: `${cashPercent}%` }} className="h-full bg-emerald-500 transition-all" />
                       </div>
-                      <span>Курʼєрська доставка</span>
                     </div>
-                    <p className="text-2xl font-black text-white mt-1">{statsData.deliveryCount}</p>
-                    <p className="text-[11px] text-zinc-400">{statsData.deliveryPercent}% всіх замовлень</p>
                   </div>
+                );
+              })()}
 
-                  <div className="p-4 rounded-xl bg-[#14141f] border border-white/5 space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs font-bold text-zinc-300">
-                      <div className="w-7 h-7 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-                        <Store className="w-4 h-4" />
+              {/* 2. База клієнтів (Зареєстровані vs Гості з Supabase) */}
+              {(() => {
+                const totalBase = customerBaseCounts.registered + customerBaseCounts.guests;
+                const regPercent = totalBase > 0 ? Math.round((customerBaseCounts.registered / totalBase) * 100) : 0;
+                const guestPercent = totalBase > 0 ? 100 - regPercent : 0;
+
+                return (
+                  <div className="bg-[#0f0f17] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4 flex flex-col justify-between w-full min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                          База клієнтів
+                        </h3>
+                        <p className="text-[11px] text-zinc-400 mt-0.5">
+                          Структура зареєстрованих та гостей
+                        </p>
                       </div>
-                      <span>Самовивіз із закладу</span>
+                      <span className="text-xs font-mono font-bold text-purple-400 bg-purple-500/10 border border-purple-500/20 px-2.5 py-1 rounded-lg shrink-0 whitespace-nowrap">
+                        {totalBase} всього
+                      </span>
                     </div>
-                    <p className="text-2xl font-black text-white mt-1">{statsData.pickupCount}</p>
-                    <p className="text-[11px] text-zinc-400">{statsData.pickupPercent}% всіх замовлень</p>
-                  </div>
-                </div>
 
-                {/* Загальна шкала співвідношення */}
-                <div className="space-y-1.5 pt-2 border-t border-white/5">
-                  <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
-                    <span className="flex items-center gap-1.5 text-zinc-300">
-                      <span className="w-2 h-2 rounded-full bg-[#e50914]" />
-                      Доставка ({statsData.deliveryPercent}%)
-                    </span>
-                    <span className="flex items-center gap-1.5 text-zinc-300">
-                      <span className="w-2 h-2 rounded-full bg-blue-500" />
-                      Самовивіз ({statsData.pickupPercent}%)
-                    </span>
+                    <div className="space-y-3 my-auto">
+                      <div className="p-3 rounded-xl bg-[#14141f] border border-white/5 space-y-2">
+                        <div className="flex items-start justify-between text-xs gap-2">
+                          <div className="min-w-0">
+                            <span className="flex items-center gap-2 font-bold text-zinc-300">
+                              <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                              <span>Зареєстровані</span>
+                            </span>
+                            <div className="text-[11px] text-zinc-400 mt-1">
+                              Клієнти з профілем
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-white shrink-0 text-right text-sm sm:text-base">
+                            {customerBaseCounts.isLoading ? '...' : customerBaseCounts.registered}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
+                          <span>Акаунти в базі</span>
+                          <span>{regPercent}% від бази</span>
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-[#14141f] border border-white/5 space-y-2">
+                        <div className="flex items-start justify-between text-xs gap-2">
+                          <div className="min-w-0">
+                            <span className="flex items-center gap-2 font-bold text-zinc-300">
+                              <Users className="w-4 h-4 text-purple-400 shrink-0" />
+                              <span>Гості (без реєстрації)</span>
+                            </span>
+                            <div className="text-[11px] text-zinc-400 mt-1">
+                              Швидкі замовлення за телефоном
+                            </div>
+                          </div>
+                          <span className="font-mono font-bold text-white shrink-0 text-right text-sm sm:text-base">
+                            {customerBaseCounts.isLoading ? '...' : customerBaseCounts.guests}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
+                          <span>Унікальні номери</span>
+                          <span>{guestPercent}% від бази</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Загальна шкала співвідношення */}
+                    <div className="space-y-1.5 pt-2 border-t border-white/5">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400 font-medium">
+                        <span className="flex items-center gap-1.5 text-zinc-300">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                          Зареєстровані ({regPercent}%)
+                        </span>
+                        <span className="flex items-center gap-1.5 text-zinc-300">
+                          <span className="w-2 h-2 rounded-full bg-purple-400" />
+                          Гості ({guestPercent}%)
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden flex">
+                        <div style={{ width: `${regPercent}%` }} className="h-full bg-emerald-500 transition-all" />
+                        <div style={{ width: `${guestPercent}%` }} className="h-full bg-purple-500 transition-all" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden flex">
-                    <div style={{ width: `${statsData.deliveryPercent}%` }} className="h-full bg-[#e50914] transition-all" />
-                    <div style={{ width: `${statsData.pickupPercent}%` }} className="h-full bg-blue-500 transition-all" />
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           </div>
         )}
