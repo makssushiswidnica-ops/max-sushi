@@ -45,7 +45,7 @@ if (!supabaseUrl || !supabaseKey) {
 if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
   console.warn(
     '⚠️ УВАГА: Використовується ANON KEY замість SUPABASE_SERVICE_ROLE_KEY. ' +
-      'Якщо увімкнено суворий RLS, деякі таблиці (напр. customers/orders) можуть бути неповними.'
+    'Якщо увімкнено суворий RLS, деякі таблиці (напр. customers/orders) можуть бути неповними.'
   );
 }
 
@@ -54,7 +54,16 @@ const supabase = createClient(supabaseUrl, supabaseKey, {
 });
 
 const TABLES = ['categories', 'products', 'orders', 'customers', 'guests'];
-const BUCKETS = ['menu-images'];
+const BUCKETS = ['products', 'menu-images'];
+
+// Економія вихідного трафіку Supabase (Cached Egress 5 GB):
+// Базу даних бекапимо щоночі, а Storage — лише раз на тиждень (у неділю)
+// або при явному прапорці --include-storage чи env-змінній INCLUDE_STORAGE=true
+const isSunday = new Date().getDay() === 0;
+const shouldBackupStorage =
+  process.argv.includes('--include-storage') ||
+  process.env.INCLUDE_STORAGE === 'true' ||
+  isSunday;
 
 const today = new Date().toISOString().slice(0, 10);
 const backupRoot = path.resolve(process.cwd(), 'backups', today);
@@ -62,7 +71,9 @@ const dbDir = path.join(backupRoot, 'db');
 const storageDir = path.join(backupRoot, 'storage');
 
 fs.mkdirSync(dbDir, { recursive: true });
-fs.mkdirSync(storageDir, { recursive: true });
+if (shouldBackupStorage) {
+  fs.mkdirSync(storageDir, { recursive: true });
+}
 
 function sqlEscape(val) {
   if (val === null || val === undefined) return 'NULL';
@@ -169,27 +180,38 @@ async function main() {
 
   fs.writeFileSync(path.join(dbDir, 'menu_restore.sql'), menuRestoreSql, 'utf8');
 
-  for (const bucket of BUCKETS) {
-    try {
-      const files = await listBucketFilesRecursively(bucket);
-      let downloaded = 0;
-      for (const filePath of files) {
-        const { data, error } = await supabase.storage.from(bucket).download(filePath);
-        if (error || !data) {
-          console.warn(`  ⚠️ Не вдалося скачати ${bucket}/${filePath}: ${error?.message}`);
-          continue;
+  if (!shouldBackupStorage) {
+    console.log('⏭️ Пропуск бекапу Storage (файли викачуються щонеділі для збереження ліміту Supabase Egress).');
+    summary.storage = { status: 'skipped', reason: 'weekly_schedule_sunday_only' };
+  } else {
+    for (const bucket of BUCKETS) {
+      try {
+        const files = await listBucketFilesRecursively(bucket);
+        let downloaded = 0;
+        let skippedExisting = 0;
+        for (const filePath of files) {
+          const destPath = path.join(storageDir, bucket, filePath);
+          // Якщо файл уже завантажено раніше — не витрачаємо квоту Supabase
+          if (fs.existsSync(destPath)) {
+            skippedExisting++;
+            continue;
+          }
+          const { data, error } = await supabase.storage.from(bucket).download(filePath);
+          if (error || !data) {
+            console.warn(`  ⚠️ Не вдалося скачати ${bucket}/${filePath}: ${error?.message}`);
+            continue;
+          }
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          const buffer = Buffer.from(await data.arrayBuffer());
+          fs.writeFileSync(destPath, buffer);
+          downloaded++;
         }
-        const destPath = path.join(storageDir, bucket, filePath);
-        fs.mkdirSync(path.dirname(destPath), { recursive: true });
-        const buffer = Buffer.from(await data.arrayBuffer());
-        fs.writeFileSync(destPath, buffer);
-        downloaded++;
+        summary.buckets[bucket] = { listed: files.length, downloaded, skippedExisting };
+        console.log(`  ✓ bucket "${bucket}": скачано ${downloaded}, пропущено ${skippedExisting} з ${files.length} файлів`);
+      } catch (err) {
+        console.error(`  ✗ bucket "${bucket}": ${err.message}`);
+        summary.buckets[bucket] = `ERROR: ${err.message}`;
       }
-      summary.buckets[bucket] = { listed: files.length, downloaded };
-      console.log(`  ✓ bucket "${bucket}": скачано ${downloaded}/${files.length} файлів`);
-    } catch (err) {
-      console.error(`  ✗ bucket "${bucket}": ${err.message}`);
-      summary.buckets[bucket] = `ERROR: ${err.message}`;
     }
   }
 

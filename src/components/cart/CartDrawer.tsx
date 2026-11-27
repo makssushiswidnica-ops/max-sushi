@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
+import Image from 'next/image';
 import { ShoppingBag, ArrowRight, Trash2, Utensils, CheckCircle2, AlertCircle, Plus, ChevronLeft, ChevronRight, Gift, Clock } from 'lucide-react';
 import { Drawer } from '@/components/ui/Drawer';
 import { CartItem } from '@/components/cart/CartItem';
@@ -335,7 +336,7 @@ export function CartDrawer() {
                     <ChevronRight className="w-4 h-4 stroke-[2.5]" />
                   </button>
 
-                  <div 
+                  <div
                     ref={carouselRef}
                     onScroll={handleCarouselScroll}
                     onMouseDown={handleMouseDown}
@@ -345,94 +346,96 @@ export function CartDrawer() {
                     className="flex gap-2.5 overflow-x-auto py-2.5 px-3 scrollbar-none snap-x cursor-grab active:cursor-grabbing select-none"
                     style={{ WebkitOverflowScrolling: 'touch' }}
                   >
-                  {loopedAddons.map((addon) => {
-                    const cartItem = items.find((i) => i.product.id === addon.id && !i.isGift);
-                    const qty = cartItem ? cartItem.quantity : 0;
-                    const name = typeof addon.name === 'object'
-                      ? (addon.name[locale as 'uk' | 'pl'] || addon.name.uk || addon.name.pl)
-                      : addon.name;
+                    {loopedAddons.map((addon) => {
+                      const cartItem = items.find((i) => i.product.id === addon.id && !i.isGift);
+                      const qty = cartItem ? cartItem.quantity : 0;
+                      const name = typeof addon.name === 'object'
+                        ? (addon.name[locale as 'uk' | 'pl'] || addon.name.uk || addon.name.pl)
+                        : addon.name;
 
-                    return (
-                      <div
-                        key={addon._cloneKey}
-                        className={cn(
-                          'w-[116px] sm:w-[124px] shrink-0 snap-start rounded-xl p-3 flex flex-col justify-between transition-all duration-200 border relative select-none',
-                          qty > 0
-                            ? 'bg-[#1b1b26] border-amber-500/50 shadow-md shadow-amber-500/10'
-                            : 'bg-[#14141c] border-white/5 hover:border-white/15'
-                        )}
-                      >
-                        {/* Бейдж кількості в кошику */}
-                        {qty > 0 && (
-                          <span className="absolute -top-1.5 -right-1.5 bg-amber-500 text-black font-black text-[10px] w-5 h-5 rounded-full flex items-center justify-center shadow-md animate-in zoom-in-75 duration-150">
-                            {qty}
-                          </span>
-                        )}
+                      return (
+                        <div
+                          key={addon._cloneKey}
+                          className={cn(
+                            'w-[116px] sm:w-[124px] shrink-0 snap-start rounded-xl p-3 flex flex-col justify-between transition-all duration-200 border relative select-none',
+                            qty > 0
+                              ? 'bg-[#1b1b26] border-amber-500/50 shadow-md shadow-amber-500/10'
+                              : 'bg-[#14141c] border-white/5 hover:border-white/15'
+                          )}
+                        >
+                          {/* Бейдж кількості в кошику */}
+                          {qty > 0 && (
+                            <span className="absolute -top-1.5 -right-1.5 bg-amber-500 text-black font-black text-[10px] w-5 h-5 rounded-full flex items-center justify-center shadow-md animate-in zoom-in-75 duration-150">
+                              {qty}
+                            </span>
+                          )}
 
-                        <div className="space-y-1.5 text-center">
-                          {/* Картинка або стильна іконка */}
-                          <div className="w-12 h-12 mx-auto rounded-lg bg-black/40 border border-white/5 flex items-center justify-center overflow-hidden">
-                            {addon.image ? (
-                              <img
-                                src={addon.image}
-                                alt={name}
-                                className="w-full h-full object-cover pointer-events-none"
-                              />
-                            ) : (
-                              <span className="text-xl pointer-events-none">🥢</span>
-                            )}
+                          <div className="space-y-1.5 text-center">
+                            {/* Картинка або стильна іконка */}
+                            <div className="w-12 h-12 mx-auto rounded-lg bg-black/40 border border-white/5 flex items-center justify-center overflow-hidden relative">
+                              {addon.image ? (
+                                <Image
+                                  src={addon.image}
+                                  alt={name}
+                                  fill
+                                  sizes="48px"
+                                  className="object-cover pointer-events-none"
+                                />
+                              ) : (
+                                <span className="text-xl pointer-events-none">🥢</span>
+                              )}
+                            </div>
+
+                            {/* Назва соусу */}
+                            <p className="text-[11px] font-bold text-white line-clamp-2 leading-tight min-h-[26px]">
+                              {name}
+                            </p>
                           </div>
 
-                          {/* Назва соусу */}
-                          <p className="text-[11px] font-bold text-white line-clamp-2 leading-tight min-h-[26px]">
-                            {name}
-                          </p>
-                        </div>
+                          {/* Ціна та кнопка додавання */}
+                          <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between gap-1">
+                            <span className="text-xs font-black text-amber-400">
+                              {formatPrice(addon.price, locale)}
+                            </span>
 
-                        {/* Ціна та кнопка додавання */}
-                        <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between gap-1">
-                          <span className="text-xs font-black text-amber-400">
-                            {formatPrice(addon.price, locale)}
-                          </span>
-
-                          {qty === 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => addItem(addon, 1)}
-                              aria-label={`Додати ${name}`}
-                              className="w-6 h-6 rounded-full bg-[#e50914] hover:bg-[#f4222d] active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer shadow-sm shadow-[#e50914]/40"
-                            >
-                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-1 bg-black/60 rounded-full p-0.5 border border-white/10">
+                            {qty === 0 ? (
                               <button
                                 type="button"
-                                onClick={() => updateQuantity(addon.id, qty - 1)}
-                                className="w-5 h-5 flex items-center justify-center text-zinc-300 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                                onClick={() => addItem(addon, 1)}
+                                aria-label={`Додати ${name}`}
+                                className="w-6 h-6 rounded-full bg-[#e50914] hover:bg-[#f4222d] active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer shadow-sm shadow-[#e50914]/40"
                               >
-                                -
+                                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                               </button>
-                              <span className="text-[11px] font-black text-white min-w-[12px] text-center">
-                                {qty}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => updateQuantity(addon.id, qty + 1)}
-                                className="w-5 h-5 flex items-center justify-center text-zinc-300 hover:text-white text-xs font-bold transition-colors cursor-pointer"
-                              >
-                                +
-                              </button>
-                            </div>
-                          )}
+                            ) : (
+                              <div className="flex items-center gap-1 bg-black/60 rounded-full p-0.5 border border-white/10">
+                                <button
+                                  type="button"
+                                  onClick={() => updateQuantity(addon.id, qty - 1)}
+                                  className="w-5 h-5 flex items-center justify-center text-zinc-300 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <span className="text-[11px] font-black text-white min-w-[12px] text-center">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateQuantity(addon.id, qty + 1)}
+                                  className="w-5 h-5 flex items-center justify-center text-zinc-300 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
             {/* Вибір кількості приборів та паличок (обов'язкова опція) */}
             <div

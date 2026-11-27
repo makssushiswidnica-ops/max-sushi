@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import Image from 'next/image';
 import { useCartStore } from '@/store/useCartStore';
 import { useI18n } from '@/lib/i18nContext';
 import { formatPrice, getEffectivePrice, cn } from '@/lib/utils';
@@ -94,8 +95,8 @@ export function ProductModal() {
   // Масив зображень для обраного ролу виключно з БД
   const productImages: string[] = selectedProduct
     ? (selectedProduct.images && selectedProduct.images.filter(Boolean).length > 0
-        ? selectedProduct.images.filter(Boolean)
-        : (selectedProduct.image ? [selectedProduct.image] : []))
+      ? selectedProduct.images.filter(Boolean)
+      : (selectedProduct.image ? [selectedProduct.image] : []))
     : [];
 
   const hasMultipleImages = productImages.length > 1;
@@ -388,8 +389,8 @@ export function ProductModal() {
                   <div className="absolute inset-x-0 bottom-0 z-20 pointer-events-none py-2 px-3 bg-gradient-to-r from-[#e50914] via-[#85050b] to-[#0a0a10] text-white flex items-center justify-center gap-2 shadow-lg shadow-black/90 select-none border-t border-[#e50914]/50">
                     <Gift className="w-4 h-4 text-white shrink-0 animate-bounce" />
                     <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-center text-white drop-shadow-md">
-                      {locale === 'pl' 
-                        ? `Za darmo od ${giftPromo.minAmount} zł` 
+                      {locale === 'pl'
+                        ? `Za darmo od ${giftPromo.minAmount} zł`
                         : `Безкоштовно від ${giftPromo.minAmount} zł`}
                     </span>
                   </div>
@@ -398,18 +399,20 @@ export function ProductModal() {
                 {/* Фото ролу з об'ємною тінню та збільшеним масштабом зблизька */}
                 {productImages.length > 0 && productImages[currentImageIndex] ? (
                   <div
-                    className="w-full h-full flex items-center justify-center animate-in fade-in duration-200 p-1 sm:p-3"
+                    className="w-full h-full flex items-center justify-center animate-in fade-in duration-200 p-1 sm:p-3 relative"
                     style={{
                       transform: `scale(${Math.min(getProductZoom(selectedProduct) * 1.35, 3.2)})`,
                     }}
                   >
-                    <img
+                    <Image
                       key={productImages[currentImageIndex]}
                       src={productImages[currentImageIndex]}
                       alt={`${selectedProduct.name[locale]} — ${locale === 'pl' ? 'Maks Sushi Świdnica sushi na dowóz' : 'Maks Sushi Свідниця суші з доставкою'}`}
                       title={`${selectedProduct.name[locale]} — Maks Sushi`}
-                      decoding="async"
-                      className="w-full h-full max-h-full max-w-full object-contain filter drop-shadow-[0_8px_20px_rgba(0,0,0,0.95)]"
+                      fill
+                      priority
+                      sizes="(max-width: 640px) 90vw, 500px"
+                      className="w-full h-full object-contain filter drop-shadow-[0_8px_20px_rgba(0,0,0,0.95)]"
                     />
                   </div>
                 ) : (
@@ -457,11 +460,10 @@ export function ProductModal() {
                             e.stopPropagation();
                             setCurrentImageIndex(idx);
                           }}
-                          className={`w-1.5 h-1.5 rounded-full transition-all ${
-                            idx === currentImageIndex
+                          className={`w-1.5 h-1.5 rounded-full transition-all ${idx === currentImageIndex
                               ? 'bg-[#e50914] w-3'
                               : 'bg-zinc-500 hover:bg-zinc-300'
-                          }`}
+                            }`}
                         />
                       ))}
                     </div>
@@ -583,8 +585,8 @@ export function ProductModal() {
                               isChosen
                                 ? 'bg-[#e50914]/15 border-[#e50914]/70 text-white shadow-sm shadow-red-500/20'
                                 : sauceError && !selectedSauce
-                                ? 'bg-red-500/10 border-red-500/50 text-zinc-200 hover:border-red-400'
-                                : 'bg-white/5 border-white/10 text-zinc-300 hover:border-white/20 hover:bg-white/10'
+                                  ? 'bg-red-500/10 border-red-500/50 text-zinc-200 hover:border-red-400'
+                                  : 'bg-white/5 border-white/10 text-zinc-300 hover:border-white/20 hover:bg-white/10'
                             )}
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -594,8 +596,8 @@ export function ProductModal() {
                                   isChosen
                                     ? 'bg-[#e50914] border-red-400 text-white'
                                     : sauceError && !selectedSauce
-                                    ? 'border-red-400/70 bg-transparent'
-                                    : 'border-white/30 bg-transparent'
+                                      ? 'border-red-400/70 bg-transparent'
+                                      : 'border-white/30 bg-transparent'
                                 )}
                               >
                                 {isChosen && <Check className="w-3 h-3 stroke-[3]" />}
@@ -749,13 +751,12 @@ export function ProductModal() {
                     style={{
                       clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
                     }}
-                    className={`flex-1 h-11 flex items-center justify-center gap-2 px-4 font-black text-xs sm:text-sm shadow-lg transition-all cursor-pointer select-none ${
-                      isAdded
+                    className={`flex-1 h-11 flex items-center justify-center gap-2 px-4 font-black text-xs sm:text-sm shadow-lg transition-all cursor-pointer select-none ${isAdded
                         ? 'bg-emerald-600 text-white shadow-emerald-500/30'
                         : needsSauce && !selectedSauce
-                        ? 'bg-zinc-800/90 text-zinc-400 border border-white/10 shadow-none hover:border-red-500/40 hover:text-zinc-200'
-                        : 'bg-gradient-to-r from-[#e50914] via-[#f4222d] to-[#b80710] hover:brightness-110 text-white shadow-[#e50914]/30 hover:shadow-[#e50914]/50 active:scale-[0.98]'
-                    }`}
+                          ? 'bg-zinc-800/90 text-zinc-400 border border-white/10 shadow-none hover:border-red-500/40 hover:text-zinc-200'
+                          : 'bg-gradient-to-r from-[#e50914] via-[#f4222d] to-[#b80710] hover:brightness-110 text-white shadow-[#e50914]/30 hover:shadow-[#e50914]/50 active:scale-[0.98]'
+                      }`}
                   >
                     {isAdded ? (
                       <>
@@ -845,13 +846,12 @@ export function ProductModal() {
                 style={{
                   clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
                 }}
-                className={`flex-1 h-11 flex items-center justify-center gap-2 px-4 font-black text-xs shadow-lg transition-all cursor-pointer select-none ${
-                  isAdded
+                className={`flex-1 h-11 flex items-center justify-center gap-2 px-4 font-black text-xs shadow-lg transition-all cursor-pointer select-none ${isAdded
                     ? 'bg-emerald-600 text-white shadow-emerald-500/30'
                     : needsSauce && !selectedSauce
-                    ? 'bg-zinc-800/90 text-zinc-400 border border-white/10 shadow-none'
-                    : 'bg-gradient-to-r from-[#e50914] via-[#f4222d] to-[#b80710] hover:brightness-110 text-white shadow-[#e50914]/30 active:scale-[0.98]'
-                }`}
+                      ? 'bg-zinc-800/90 text-zinc-400 border border-white/10 shadow-none'
+                      : 'bg-gradient-to-r from-[#e50914] via-[#f4222d] to-[#b80710] hover:brightness-110 text-white shadow-[#e50914]/30 active:scale-[0.98]'
+                  }`}
               >
                 {isAdded ? (
                   <>

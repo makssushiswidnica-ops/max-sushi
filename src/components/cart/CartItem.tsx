@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo } from 'react';
+import Image from 'next/image';
 import { Minus, Plus, Trash2, UtensilsCrossed, Gift } from 'lucide-react';
 import { CartItem as CartItemType, ComboSubItem, getSauceChoiceLabel } from '@/types';
 import { useCartStore } from '@/store/useCartStore';
@@ -106,11 +107,15 @@ export function CartItem({ item }: CartItemProps) {
               className="flex items-center gap-3 py-2 first:pt-0 last:pb-0"
             >
               {sub.image ? (
-                <img
-                  src={sub.image}
-                  alt={sub.name[locale]}
-                  className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg object-cover bg-zinc-900 shrink-0 border border-white/5"
-                />
+                <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg overflow-hidden shrink-0 border border-white/5 bg-zinc-900">
+                  <Image
+                    src={sub.image}
+                    alt={sub.name[locale]}
+                    fill
+                    sizes="56px"
+                    className="object-cover"
+                  />
+                </div>
               ) : (
                 <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-zinc-900 border border-white/10 flex items-center justify-center text-zinc-600 shrink-0">
                   <UtensilsCrossed className="w-5 h-5" />
@@ -191,18 +196,19 @@ export function CartItem({ item }: CartItemProps) {
   }
 
   return (
-    <div className={`flex items-center gap-3.5 p-3 rounded-xl border transition-colors ${
-      isGift 
-        ? 'bg-[#1b1717] border-red-500/30 shadow-md shadow-red-950/20' 
+    <div className={`flex items-center gap-3.5 p-3 rounded-xl border transition-colors ${isGift
+        ? 'bg-[#1b1717] border-red-500/30 shadow-md shadow-red-950/20'
         : 'bg-[#14141a] border-white/5 hover:border-white/10'
-    }`}>
+      }`}>
       {/* Фото або стильна іконка для додатків / страв без фото */}
       {isGift ? (
         <div className="relative w-16 h-16 sm:w-18 sm:h-18 rounded-lg overflow-hidden shrink-0 bg-zinc-900 border border-red-500/40 flex items-center justify-center">
           {resolvedImage ? (
-            <img
+            <Image
               src={resolvedImage}
               alt={item.product.name[locale]}
+              fill
+              sizes="72px"
               className="w-full h-full object-cover"
             />
           ) : (
@@ -213,11 +219,15 @@ export function CartItem({ item }: CartItemProps) {
           </span>
         </div>
       ) : resolvedImage ? (
-        <img
-          src={resolvedImage}
-          alt={item.product.name[locale]}
-          className="w-16 h-16 sm:w-18 sm:h-18 rounded-lg object-cover bg-zinc-900 shrink-0 border border-white/5"
-        />
+        <div className="relative w-16 h-16 sm:w-18 sm:h-18 rounded-lg overflow-hidden shrink-0 border border-white/5 bg-zinc-900">
+          <Image
+            src={resolvedImage}
+            alt={item.product.name[locale]}
+            fill
+            sizes="72px"
+            className="w-full h-full object-cover"
+          />
+        </div>
       ) : item.product.categoryId === 'dodatki' ? (
         <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-lg bg-[#1a1a24] border border-white/10 flex items-center justify-center text-[#e50914] shrink-0 font-bold text-xs uppercase tracking-wider">
           +

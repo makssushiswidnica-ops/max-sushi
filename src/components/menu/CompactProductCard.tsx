@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Image from 'next/image';
 import { Plus, Minus, UtensilsCrossed } from 'lucide-react';
 import { Product, requiresSauceSelection } from '@/types';
 import { CornerRibbon } from '@/components/menu/CornerRibbon';
@@ -78,14 +79,14 @@ export function CompactProductCard({ product }: CompactProductCardProps) {
           {product.image ? (
             <div className="w-full h-full flex items-center justify-center pb-3.5 pt-0.5 px-1.5 transition-transform duration-300 ease-out group-hover:scale-105">
               <div
-                className="w-full h-full flex items-center justify-center"
+                className="w-full h-full flex items-center justify-center relative"
                 style={{ transform: `scale(${Math.min(getProductZoom(product) * 1.12, 1.9)})` }}
               >
-                <img
+                <Image
                   src={product.image}
                   alt={`${product.name[locale]} — Maks Sushi Świdnica`}
-                  loading="lazy"
-                  decoding="async"
+                  fill
+                  sizes="160px"
                   className="w-full h-full object-contain filter drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]"
                 />
               </div>

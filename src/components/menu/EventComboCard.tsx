@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import Image from 'next/image';
 import { Plus, Check, ShoppingBag } from 'lucide-react';
 import {
   Product,
@@ -244,9 +245,11 @@ export function EventComboCard({
                     className="w-full h-full relative overflow-hidden cursor-pointer text-left"
                   >
                     {prod.image ? (
-                      <img
+                      <Image
                         src={prod.image}
                         alt={prod.name[locale]}
+                        fill
+                        sizes="(max-width: 640px) 50vw, 200px"
                         className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-500"
                       />
                     ) : (

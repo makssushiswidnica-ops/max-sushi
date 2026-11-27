@@ -61,28 +61,28 @@ export async function fetchMenuData(): Promise<MenuData> {
       canBeBaked: prod.can_be_baked !== undefined
         ? Boolean(prod.can_be_baked)
         : (prod.nutrition?.canBeBaked !== undefined
-            ? Boolean(prod.nutrition?.canBeBaked)
-            : prod.id === 'maki-losos'),
+          ? Boolean(prod.nutrition?.canBeBaked)
+          : prod.id === 'maki-losos'),
       canBeTempura: prod.can_be_tempura !== undefined
         ? Boolean(prod.can_be_tempura)
         : (prod.nutrition?.canBeTempura !== undefined
-            ? Boolean(prod.nutrition?.canBeTempura)
-            : (prod.category_id === 'mini-maki' && prod.id !== 'maki-ogorek')),
+          ? Boolean(prod.nutrition?.canBeTempura)
+          : (prod.category_id === 'mini-maki' && prod.id !== 'maki-ogorek')),
       bakedPrice: prod.baked_price !== undefined
         ? Number(prod.baked_price)
         : (prod.nutrition?.bakedPrice !== undefined
-            ? Number(prod.nutrition?.bakedPrice)
-            : 1),
+          ? Number(prod.nutrition?.bakedPrice)
+          : 1),
       tempuraPrice: prod.tempura_price !== undefined
         ? Number(prod.tempura_price)
         : (prod.nutrition?.tempuraPrice !== undefined
-            ? Number(prod.nutrition?.tempuraPrice)
-            : 2),
+          ? Number(prod.nutrition?.tempuraPrice)
+          : 2),
       allergens: Array.isArray(prod.allergens)
         ? prod.allergens
         : (Array.isArray(prod.nutrition?.allergens)
-            ? prod.nutrition.allergens
-            : (DEFAULT_PRODUCT_ALLERGENS[prod.id] || [])),
+          ? prod.nutrition.allergens
+          : (DEFAULT_PRODUCT_ALLERGENS[prod.id] || [])),
     }));
 
     // Впорядковуємо страви послідовно за категоріями меню (Міні-макі -> Футомакі -> Роли тощо)
@@ -196,10 +196,10 @@ function autoTrimBlackBorders(canvas: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
- * Оптимізує та стискає зображення перед завантаженням (WebP/JPEG, макс. 1200px, якість 85%)
- * Зменшує розмір важких фото з камер і смартфонів (4-12 MB) до 100-250 KB без втрати візуальної чіткості
+ * Оптимізує та стискає зображення перед завантаженням (WebP, макс. 800px, якість 78%)
+ * Зменшує розмір фото до 30-60 KB для кардинальної економії трафіку та миттєвого завантаження
  */
-async function compressImage(file: File, maxDimension: number = 1200, quality: number = 0.85): Promise<Blob> {
+async function compressImage(file: File, maxDimension: number = 800, quality: number = 0.78): Promise<Blob> {
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !file.type.startsWith('image/')) {
       resolve(file);
@@ -268,7 +268,7 @@ async function compressImage(file: File, maxDimension: number = 1200, quality: n
  */
 export async function uploadProductImage(file: File, productId: string): Promise<{ success: boolean; url?: string; error?: string }> {
   try {
-    const compressedBlob = await compressImage(file, 1200, 0.85);
+    const compressedBlob = await compressImage(file, 800, 0.78);
     const cleanId = productId.replace(/[^a-zA-Z0-9-_]/g, '');
     const isWebP = compressedBlob.type === 'image/webp';
     const fileExt = isWebP ? 'webp' : (file.name.split('.').pop()?.toLowerCase() || 'jpg');
