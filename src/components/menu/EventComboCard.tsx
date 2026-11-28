@@ -16,6 +16,7 @@ import {
 import { useI18n } from '@/lib/i18nContext';
 import { useCartStore } from '@/store/useCartStore';
 import { cn, formatPrice } from '@/lib/utils';
+import { getProductZoom } from '@/lib/imageZoom';
 
 interface EventComboCardProps {
   combo: PromoComboItem;
@@ -235,23 +236,28 @@ export function EventComboCard({
               return (
                 <div
                   key={`${slot.slotIdx}-${prod.id}`}
-                  className="relative group/img overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 hover:border-[#e50914]/50 transition-all flex flex-col justify-between aspect-[4/3]"
+                  className="relative group/img overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 hover:border-[#e50914]/50 transition-all aspect-square sm:aspect-[4/3]"
                 >
                   {/* Фото страви (клік відкриває модалку деталей страви) */}
                   <button
                     type="button"
                     onClick={() => setSelectedProduct(prod)}
                     title={locale === 'pl' ? 'Zobacz szczegóły dania' : 'Переглянути деталі страви'}
-                    className="w-full h-full relative overflow-hidden cursor-pointer text-left"
+                    className="absolute inset-0 w-full h-full cursor-pointer text-left block p-1 sm:p-1.5"
                   >
                     {prod.image ? (
-                      <Image
-                        src={prod.image}
-                        alt={prod.name[locale]}
-                        fill
-                        sizes="(max-width: 640px) 50vw, 200px"
-                        className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-500"
-                      />
+                      <div
+                        className="w-full h-full relative flex items-center justify-center transition-transform duration-300 ease-out group-hover/img:scale-105"
+                        style={{ transform: `scale(${Math.min(getProductZoom(prod) * 1.18, 1.85)})` }}
+                      >
+                        <Image
+                          src={prod.image}
+                          alt={prod.name[locale]}
+                          fill
+                          sizes="(max-width: 640px) 50vw, 200px"
+                          className="w-full h-full object-contain filter drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]"
+                        />
+                      </div>
                     ) : (
                       <div className="w-full h-full flex items-center justify-center bg-[#12121c] text-2xl">
                         🍣
