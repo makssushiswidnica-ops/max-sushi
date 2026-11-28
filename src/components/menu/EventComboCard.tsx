@@ -199,7 +199,7 @@ export function EventComboCard({
         }}
         className="w-full h-full bg-[#0d0d12] group-hover:bg-[#13131c] transition-colors duration-300 p-3.5 sm:p-5 flex flex-col justify-between gap-3.5"
       >
-        <div className="space-y-3.5">
+        <div className="w-full space-y-3.5">
           {/* Горизонтальна червона стрічка вгорі картки з відступом (у стилі акційних стрічок) */}
           <div
             style={{
@@ -223,7 +223,7 @@ export function EventComboCard({
           {/* Візуальний колаж страв набору (1 + 1 ... до 5) */}
           <div
             className={cn(
-              'relative grid gap-2 sm:gap-2.5 items-stretch',
+              'relative w-full grid gap-2 sm:gap-2.5',
               slotsCount === 2
                 ? 'grid-cols-2'
                 : slotsCount === 3
@@ -246,28 +246,35 @@ export function EventComboCard({
                     }
                   }}
                   title={locale === 'pl' ? 'Zobacz szczegóły dania' : 'Переглянути деталі страви'}
-                  className="relative group/img overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 hover:border-[#e50914]/50 transition-all aspect-square sm:aspect-[4/3] cursor-pointer flex items-center justify-center p-1 sm:p-1.5"
+                  className="w-full min-w-0 cursor-pointer group/img"
                 >
-                  {prod.image ? (
-                    <div className="w-full h-full flex items-center justify-center transition-transform duration-300 ease-out group-hover/img:scale-105">
-                      <div
-                        className="w-full h-full flex items-center justify-center relative"
-                        style={{ transform: `scale(${Math.min(getProductZoom(prod) * 1.18, 1.85)})` }}
-                      >
-                        <Image
-                          src={prod.image}
-                          alt={prod.name[locale]}
-                          fill
-                          sizes="(max-width: 640px) 50vw, 200px"
-                          className="w-full h-full object-contain filter drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]"
-                        />
+                  <div
+                    className={cn(
+                      'relative w-full overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 group-hover/img:border-[#e50914]/50 transition-all',
+                      slotsCount === 3 ? 'aspect-square sm:aspect-[4/3]' : 'aspect-[4/3]'
+                    )}
+                  >
+                    {prod.image ? (
+                      <div className="absolute inset-1.5 sm:inset-2 transition-transform duration-300 ease-out group-hover/img:scale-105">
+                        <div
+                          className="absolute inset-0"
+                          style={{ transform: `scale(${Math.min(getProductZoom(prod) * 1.15, 1.85)})` }}
+                        >
+                          <Image
+                            src={prod.image}
+                            alt={prod.name[locale]}
+                            fill
+                            sizes="(max-width: 640px) 50vw, 200px"
+                            className="object-contain filter drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]"
+                          />
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-[#12121c] text-2xl">
-                      🍣
-                    </div>
-                  )}
+                    ) : (
+                      <div className="absolute inset-0 flex items-center justify-center bg-[#12121c] text-2xl">
+                        🍣
+                      </div>
+                    )}
+                  </div>
                 </div>
               );
             })}
