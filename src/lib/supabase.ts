@@ -217,8 +217,6 @@ export async function fetchStoreSettings(): Promise<SyncedStoreSettings | null> 
         settings.isOrdersPaused = false;
         settings.ordersAcceptanceMode = 'open';
         settings.pausedAtDate = undefined;
-        // Оновлюємо в базі без очікування
-        saveStoreSettings({ isOrdersPaused: false, ordersAcceptanceMode: 'open', pausedAtDate: undefined });
       }
     }
 
@@ -235,7 +233,20 @@ export async function fetchStoreSettings(): Promise<SyncedStoreSettings | null> 
 export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>): Promise<boolean> {
   try {
     if (!isSupabaseConfigured) return false;
-    const current = await fetchStoreSettings() || {};
+
+    // Читаємо існуючі налаштування напряму без рекурсивного виклику fetchStoreSettings
+    const { data: existingData } = await supabase
+      .from('orders')
+      .select('comment')
+      .eq('id', '__settings__')
+      .maybeSingle();
+
+    let current: SyncedStoreSettings = {};
+    if (existingData?.comment) {
+      try {
+        current = JSON.parse(existingData.comment);
+      } catch {}
+    }
 
     // Синхронізуємо прапорці паузи та дату
     const updates: Partial<SyncedStoreSettings> = { ...settings };
