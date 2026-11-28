@@ -236,18 +236,22 @@ export function EventComboCard({
               return (
                 <div
                   key={`${slot.slotIdx}-${prod.id}`}
-                  className="relative group/img overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 hover:border-[#e50914]/50 transition-all aspect-square sm:aspect-[4/3]"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSelectedProduct(prod)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedProduct(prod);
+                    }
+                  }}
+                  title={locale === 'pl' ? 'Zobacz szczegóły dania' : 'Переглянути деталі страви'}
+                  className="relative group/img overflow-hidden bg-[radial-gradient(circle_at_center,_rgba(255,255,255,0.08)_0%,_#07070b_70%)] border border-white/10 hover:border-[#e50914]/50 transition-all aspect-square sm:aspect-[4/3] cursor-pointer flex items-center justify-center p-1 sm:p-1.5"
                 >
-                  {/* Фото страви (клік відкриває модалку деталей страви) */}
-                  <button
-                    type="button"
-                    onClick={() => setSelectedProduct(prod)}
-                    title={locale === 'pl' ? 'Zobacz szczegóły dania' : 'Переглянути деталі страви'}
-                    className="absolute inset-0 w-full h-full cursor-pointer text-left block p-1 sm:p-1.5"
-                  >
-                    {prod.image ? (
+                  {prod.image ? (
+                    <div className="w-full h-full flex items-center justify-center transition-transform duration-300 ease-out group-hover/img:scale-105">
                       <div
-                        className="w-full h-full relative flex items-center justify-center transition-transform duration-300 ease-out group-hover/img:scale-105"
+                        className="w-full h-full flex items-center justify-center relative"
                         style={{ transform: `scale(${Math.min(getProductZoom(prod) * 1.18, 1.85)})` }}
                       >
                         <Image
@@ -258,12 +262,12 @@ export function EventComboCard({
                           className="w-full h-full object-contain filter drop-shadow-[0_4px_10px_rgba(0,0,0,0.95)]"
                         />
                       </div>
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-[#12121c] text-2xl">
-                        🍣
-                      </div>
-                    )}
-                  </button>
+                    </div>
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-[#12121c] text-2xl">
+                      🍣
+                    </div>
+                  )}
                 </div>
               );
             })}
