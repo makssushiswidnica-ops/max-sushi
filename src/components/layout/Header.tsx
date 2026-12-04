@@ -319,8 +319,10 @@ export function Header() {
     if (!mounted) return;
 
     let isMounted = true;
+    let isAdminActive = false;
 
     const checkPendingOrders = async () => {
+      if (!isAdminActive) return;
       try {
         let hasPending = false;
         if (isSupabaseConfigured) {
@@ -354,6 +356,7 @@ export function Header() {
         }
       } catch (e) { }
 
+      isAdminActive = adminLogged;
       if (isMounted) {
         setIsAdmin(adminLogged);
         if (adminLogged) {
@@ -367,6 +370,7 @@ export function Header() {
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
       const email = session?.user?.email?.toLowerCase() || '';
       const adminActive = email === 'makssushiswidnica@gmail.com';
+      isAdminActive = adminActive;
       if (isMounted) {
         setIsAdmin(adminActive);
         if (adminActive) {
@@ -379,13 +383,13 @@ export function Header() {
 
     const onAdminAuthChange = () => verifyAdmin();
     const onNewOrder = () => {
-      if (isMounted) setHasNewAdminOrder(true);
+      if (isMounted && isAdminActive) setHasNewAdminOrder(true);
       checkCustomerOrderStatus();
     };
     const onOrdersUpdate = (e?: any) => {
       if (e?.detail && typeof e.detail.hasPending === 'boolean') {
-        if (isMounted) setHasNewAdminOrder(e.detail.hasPending);
-      } else {
+        if (isMounted && isAdminActive) setHasNewAdminOrder(e.detail.hasPending);
+      } else if (isAdminActive) {
         checkPendingOrders();
       }
       checkCustomerOrderStatus();
@@ -404,10 +408,15 @@ export function Header() {
           'postgres_changes',
           { event: '*', schema: 'public', table: 'orders' },
           (payload) => {
-            if (payload.eventType === 'INSERT') {
-              if (isMounted) setHasNewAdminOrder(true);
-            } else {
-              checkPendingOrders();
+            const changedId = (payload.new as any)?.id || (payload.old as any)?.id;
+            if (changedId === '__settings__') return;
+
+            if (isAdminActive) {
+              if (payload.eventType === 'INSERT') {
+                if (isMounted) setHasNewAdminOrder(true);
+              } else {
+                checkPendingOrders();
+              }
             }
             checkCustomerOrderStatus();
           }
@@ -415,10 +424,14 @@ export function Header() {
         .subscribe();
     }
 
+    // Резервний поллінг раз на 60 сек лише при активній вкладці (Realtime обробляє події миттєво)
     const interval = setInterval(() => {
-      checkPendingOrders();
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (isAdminActive) {
+        checkPendingOrders();
+      }
       checkCustomerOrderStatus();
-    }, 20000);
+    }, 60000);
 
     return () => {
       isMounted = false;

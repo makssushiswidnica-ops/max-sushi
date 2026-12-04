@@ -129,6 +129,8 @@ export interface AdminOrder {
   comment?: string;
   firstOrderDiscount?: number;
   first_order_discount?: number;
+  isBirthday?: boolean;
+  birthdayDiscount?: number;
   personsCount?: number;
   timing_type?: 'asap' | 'scheduled';
   timingType?: 'asap' | 'scheduled';
@@ -166,6 +168,16 @@ export interface AdminOrder {
   accepted_at?: string;
   acceptedAt?: string;
 }
+
+// Явний список колонок таблиці orders (без select('*') для мінімізації Database Egress у Supabase)
+const ADMIN_ORDERS_SELECT_FULL =
+  'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at,timing_type,scheduled_time,scheduled_date,persons_count,change_from,accepted_at';
+const ADMIN_ORDERS_SELECT_COMPAT =
+  'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at';
+const ORDERS_RECENT_WINDOW_HOURS = 48;
+const ORDERS_PAGE_LIMIT = 50;
+const ORDERS_POLL_INTERVAL_MS = 60000;
+const ORDERS_VISIBILITY_COOLDOWN_MS = 45000;
 
 const ALLOWED_ADMIN_EMAILS = ['makssushiswidnica@gmail.com'];
 const isAllowedAdmin = (userEmail?: string | null): boolean =>
@@ -209,6 +221,14 @@ export default function AdminPage() {
   // Відстеження вже відомих замовлень, щоб перемикати на "Нові" ЛИШЕ один раз при надходженні нового
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const isFirstOrdersLoadRef = useRef(true);
+
+  // Пагінація архівних замовлень та захист від зайвих запитів у Supabase
+  const [isLoadingOlderOrders, setIsLoadingOlderOrders] = useState(false);
+  const [hasMoreOlderOrders, setHasMoreOlderOrders] = useState(true);
+  const useCompatOrdersSelectRef = useRef(false);
+  const lastOrdersFetchAtRef = useRef<number>(0);
+  const loadedHistorySinceRef = useRef<number>(Date.now());
+  const loadedFullHistoryRef = useRef<boolean>(false);
 
   // Час очікування приготування / доставки від закладу (глобальний через store)
   const prepWaitTimeMinutes = useCartStore((s) => s.prepWaitTimeMinutes);
@@ -842,7 +862,7 @@ export default function AdminPage() {
         }
       }
 
-      await Promise.all([loadMenu(), loadOrders(false)]);
+      await Promise.all([loadMenu(), loadOrders(false, { syncSettings: true })]);
       showToast(`Відновлено: ${parts.join(', ')}!`);
     } catch (err: any) {
       console.error('Restore backup error:', err);
@@ -852,26 +872,192 @@ export default function AdminPage() {
     }
   };
 
-  // Завантаження замовлень із Supabase + LocalStorage (fallback)
-  const loadOrders = async (showLoading = true) => {
+  // Застосування розпарсених глобальних налаштувань зі службового рядка id = '__settings__'
+  const applySyncedStoreSettings = (parsed: any) => {
+    if (!parsed || typeof parsed !== 'object') return;
+    if (typeof parsed.isOrdersPaused === 'boolean') {
+      updateSettings({ isOrdersPaused: parsed.isOrdersPaused });
+    }
+    if (parsed.ordersAcceptanceMode) {
+      updateSettings({ ordersAcceptanceMode: parsed.ordersAcceptanceMode });
+    }
+    if (typeof parsed.cityFreeThreshold === 'number') {
+      updateSettings({ cityFreeThreshold: parsed.cityFreeThreshold });
+      setMktCityThreshold(parsed.cityFreeThreshold);
+    }
+    if (typeof parsed.cityStandardFee === 'number') {
+      updateSettings({ cityStandardFee: parsed.cityStandardFee });
+      setMktCityFee(parsed.cityStandardFee);
+    }
+    if (typeof parsed.suburb10kmFee === 'number') {
+      updateSettings({ suburb10kmFee: parsed.suburb10kmFee });
+      setMktSuburb10kmFee(parsed.suburb10kmFee);
+    }
+    if (typeof parsed.prepWaitTimeMinutes === 'number') {
+      setPrepWaitTimeMinutes(parsed.prepWaitTimeMinutes);
+    }
+    if (parsed.firstOrderPromo) {
+      updateSettings({ firstOrderPromo: parsed.firstOrderPromo });
+      setMktFirstOrderEnabled(parsed.firstOrderPromo.enabled ?? true);
+      setMktFirstOrderDiscount(parsed.firstOrderPromo.discountPercent ?? 10);
+    }
+    if (parsed.birthdayPromo) {
+      updateSettings({ birthdayPromo: parsed.birthdayPromo });
+      setMktBirthdayEnabled(parsed.birthdayPromo.enabled ?? true);
+      setMktBirthdayDiscount(parsed.birthdayPromo.discountPercent ?? 10);
+    }
+    if (parsed.eventCombosPromo) {
+      updateSettings({ eventCombosPromo: parsed.eventCombosPromo });
+      setMktEventEnabled(Boolean(parsed.eventCombosPromo.enabled));
+      if (parsed.eventCombosPromo.eventName?.pl) {
+        setMktEventNamePl(parsed.eventCombosPromo.eventName.pl);
+      }
+      if (parsed.eventCombosPromo.eventName?.uk) {
+        setMktEventNameUk(parsed.eventCombosPromo.eventName.uk);
+      }
+      if (Array.isArray(parsed.eventCombosPromo.combos) && parsed.eventCombosPromo.combos.length > 0) {
+        setMktEventCombos(parsed.eventCombosPromo.combos);
+      }
+    }
+  };
+
+  // Окреме легке читання службового рядка id = '__settings__' (1 рядок, лише колонка comment)
+  const syncAdminStoreSettings = async () => {
+    if (!isSupabaseConfigured) return;
+    try {
+      const synced = await fetchStoreSettings();
+      if (synced) {
+        applySyncedStoreSettings(synced);
+      }
+    } catch (e) {
+      console.warn('Admin settings sync notice:', e);
+    }
+  };
+
+  const getLocalAcceptedMap = (): Record<string, string> => {
+    if (typeof window === 'undefined') return {};
+    try {
+      return JSON.parse(localStorage.getItem('max-sushi-kitchen-accepted') || '{}');
+    } catch {
+      return {};
+    }
+  };
+
+  // Маппінг одного рядка таблиці orders у формат AdminOrder
+  const mapOrderRow = (d: any, localAcceptedMap: Record<string, string>): AdminOrder => {
+    const rawComment = d.comment || '';
+    const matchScheduled = !d.scheduled_time && rawComment.match(/\[НА ЧАС:\s*([^\]]+)\]/i);
+    const scheduledTime = d.scheduled_time || d.scheduledTime || (matchScheduled ? matchScheduled[1].trim() : undefined);
+    const timingType = d.timing_type || d.timingType || (scheduledTime ? 'scheduled' : 'asap');
+    let cleanComment = matchScheduled ? rawComment.replace(/\[НА ЧАС:\s*[^\]]+\]\s*/i, '').trim() : rawComment;
+    const matchFirstOrder = cleanComment.match(/\[1\.\s*ZAMÓWIENIE:\s*-[0-9]+%\s*\(-([0-9]+)\s*zł\)\]/i);
+    const firstOrderDiscount = Number(d.first_order_discount ?? d.firstOrderDiscount ?? (matchFirstOrder ? matchFirstOrder[1] : 0)) || undefined;
+    if (matchFirstOrder) {
+      cleanComment = cleanComment.replace(/\[1\.\s*ZAMÓWIENIE:\s*-[0-9]+%\s*\(-[0-9]+\s*zł\)\]\s*/i, '').trim();
+    }
+    const matchBirthday = cleanComment.match(/\[🎂\s*URODZINY\s*-[0-9]+%\s*\(-([0-9]+)\s*zł\)[^\]]*\]/i);
+    const birthdayDiscount = Number(d.birthday_discount ?? d.birthdayDiscount ?? (matchBirthday ? matchBirthday[1] : 0)) || undefined;
+    const isBirthday = Boolean(d.is_birthday || d.isBirthday || matchBirthday || /URODZINY/i.test(rawComment));
+    if (matchBirthday) {
+      cleanComment = cleanComment.replace(/\[🎂\s*URODZINY[^\]]*\]\s*/i, '').trim();
+    }
+    const matchChopsticks = cleanComment.match(/\[ПАЛИЧКИ:\s*([0-9]+)\]/i);
+    if (matchChopsticks) {
+      cleanComment = cleanComment.replace(/\[ПАЛИЧКИ:\s*[0-9]+\]\s*/i, '').trim();
+    }
+    const parsedPersonsCount =
+      typeof d.persons_count === 'number'
+        ? d.persons_count
+        : typeof d.personsCount === 'number'
+          ? d.personsCount
+          : matchChopsticks
+            ? Number(matchChopsticks[1])
+            : 1;
+
+    return {
+      id: String(d.id || ''),
+      customer_name: d.customer_name || d.name || 'Клієнт',
+      name: d.customer_name || d.name || 'Клієнт',
+      phone: d.phone || '',
+      delivery_method: d.delivery_method || d.deliveryMethod || 'delivery',
+      deliveryMethod: d.delivery_method || d.deliveryMethod || 'delivery',
+      address: d.address,
+      payment_method: d.payment_method || d.paymentMethod || 'blik_online',
+      paymentMethod: d.payment_method || d.paymentMethod || 'blik_online',
+      changeFrom: d.change_from || d.changeFrom,
+      comment: cleanComment,
+      firstOrderDiscount: firstOrderDiscount,
+      first_order_discount: firstOrderDiscount,
+      isBirthday: isBirthday || undefined,
+      birthdayDiscount: birthdayDiscount,
+      personsCount: parsedPersonsCount,
+      timing_type: timingType,
+      timingType: timingType,
+      scheduled_date: d.scheduled_date || d.scheduledDate,
+      scheduledDate: d.scheduled_date || d.scheduledDate,
+      scheduled_time: scheduledTime,
+      scheduledTime: scheduledTime,
+      items: Array.isArray(d.items) ? d.items : [],
+      subtotal: Number(d.subtotal || 0),
+      delivery_fee: Number(d.delivery_fee ?? d.deliveryFee ?? 0),
+      deliveryFee: Number(d.delivery_fee ?? d.deliveryFee ?? 0),
+      total: Number(d.total || 0),
+      status: d.status || 'pending',
+      created_at: d.created_at || d.createdAt || new Date().toISOString(),
+      accepted_at: d.accepted_at || d.acceptedAt || localAcceptedMap[String(d.id)],
+      acceptedAt: d.accepted_at || d.acceptedAt || localAcceptedMap[String(d.id)],
+    };
+  };
+
+  // Виконання вибірки з orders з явним списком колонок та безпечним fallback для сумісності зі схемою БД
+  const queryOrdersWithColumns = async (
+    execute: (columns: string) => PromiseLike<{ data: any[] | null; error: any }>
+  ) => {
+    const primaryCols = useCompatOrdersSelectRef.current
+      ? ADMIN_ORDERS_SELECT_COMPAT
+      : ADMIN_ORDERS_SELECT_FULL;
+
+    const firstRes = await execute(primaryCols);
+    if (
+      firstRes.error &&
+      !useCompatOrdersSelectRef.current &&
+      (firstRes.error.code === '42703' ||
+        firstRes.error.message?.toLowerCase().includes('column') ||
+        firstRes.error.message?.toLowerCase().includes('does not exist'))
+    ) {
+      useCompatOrdersSelectRef.current = true;
+      return execute(ADMIN_ORDERS_SELECT_COMPAT);
+    }
+    return firstRes;
+  };
+
+  // Завантаження свіжих замовлень (останні 48 год або активні, макс. 50) + окремо налаштування '__settings__'
+  const loadOrders = async (showLoading = true, options?: { syncSettings?: boolean }) => {
+    const shouldSyncSettings = options?.syncSettings ?? showLoading;
     if (showLoading) setIsLoadingOrders(true);
-    let loaded: AdminOrder[] = [];
+    lastOrdersFetchAtRef.current = Date.now();
+
+    let loadedRecent: AdminOrder[] = [];
     let rlsIssue = false;
 
-    // Зчитуємо локальну карту часу прийняття на кухню
-    let localAcceptedMap: Record<string, string> = {};
-    if (typeof window !== 'undefined') {
-      try {
-        localAcceptedMap = JSON.parse(localStorage.getItem('max-sushi-kitchen-accepted') || '{}');
-      } catch { }
-    }
+    const localAcceptedMap = getLocalAcceptedMap();
+    const cutoffMs = Date.now() - ORDERS_RECENT_WINDOW_HOURS * 60 * 60 * 1000;
+    const cutoffIso = new Date(cutoffMs).toISOString();
 
     try {
       if (isSupabaseConfigured) {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('*')
-          .order('created_at', { ascending: false });
+        const ordersPromise = queryOrdersWithColumns((cols) =>
+          supabase
+            .from('orders')
+            .select(cols)
+            .neq('id', '__settings__')
+            .or(`created_at.gte.${cutoffIso},status.in.(pending,confirmed,preparing,in_delivery)`)
+            .order('created_at', { ascending: false })
+            .limit(ORDERS_PAGE_LIMIT)
+        );
+
+        const settingsPromise = shouldSyncSettings ? syncAdminStoreSettings() : Promise.resolve();
+        const [{ data, error }] = await Promise.all([ordersPromise, settingsPromise]);
 
         if (error) {
           console.warn('Supabase fetch orders notice:', error.message);
@@ -879,132 +1065,28 @@ export default function AdminPage() {
             rlsIssue = true;
           }
         } else if (data) {
-          // Витягуємо глобальні налаштування магазину (статус стоп-крану та час приготування)
-          const settingsRow = data.find((d: any) => d.id === '__settings__');
-          if (settingsRow && settingsRow.comment) {
-            try {
-              const parsed = JSON.parse(settingsRow.comment);
-              if (typeof parsed.isOrdersPaused === 'boolean') {
-                updateSettings({ isOrdersPaused: parsed.isOrdersPaused });
-              }
-              if (parsed.ordersAcceptanceMode) {
-                updateSettings({ ordersAcceptanceMode: parsed.ordersAcceptanceMode });
-              }
-              if (typeof parsed.cityFreeThreshold === 'number') {
-                updateSettings({ cityFreeThreshold: parsed.cityFreeThreshold });
-                setMktCityThreshold(parsed.cityFreeThreshold);
-              }
-              if (typeof parsed.cityStandardFee === 'number') {
-                updateSettings({ cityStandardFee: parsed.cityStandardFee });
-                setMktCityFee(parsed.cityStandardFee);
-              }
-              if (typeof parsed.suburb10kmFee === 'number') {
-                updateSettings({ suburb10kmFee: parsed.suburb10kmFee });
-                setMktSuburb10kmFee(parsed.suburb10kmFee);
-              }
-              if (typeof parsed.prepWaitTimeMinutes === 'number') {
-                setPrepWaitTimeMinutes(parsed.prepWaitTimeMinutes);
-              }
-              if (parsed.firstOrderPromo) {
-                updateSettings({ firstOrderPromo: parsed.firstOrderPromo });
-                setMktFirstOrderEnabled(parsed.firstOrderPromo.enabled ?? true);
-                setMktFirstOrderDiscount(parsed.firstOrderPromo.discountPercent ?? 10);
-              }
-              if (parsed.birthdayPromo) {
-                updateSettings({ birthdayPromo: parsed.birthdayPromo });
-                setMktBirthdayEnabled(parsed.birthdayPromo.enabled ?? true);
-                setMktBirthdayDiscount(parsed.birthdayPromo.discountPercent ?? 10);
-              }
-              if (parsed.eventCombosPromo) {
-                updateSettings({ eventCombosPromo: parsed.eventCombosPromo });
-                setMktEventEnabled(Boolean(parsed.eventCombosPromo.enabled));
-                if (parsed.eventCombosPromo.eventName?.pl) {
-                  setMktEventNamePl(parsed.eventCombosPromo.eventName.pl);
-                }
-                if (parsed.eventCombosPromo.eventName?.uk) {
-                  setMktEventNameUk(parsed.eventCombosPromo.eventName.uk);
-                }
-                if (Array.isArray(parsed.eventCombosPromo.combos) && parsed.eventCombosPromo.combos.length > 0) {
-                  setMktEventCombos(parsed.eventCombosPromo.combos);
-                }
-              }
-            } catch { }
-          }
-
-          loaded = data
+          loadedRecent = data
             .filter((d: any) => d.id !== '__settings__')
-            .map((d: any) => {
-              const rawComment = d.comment || '';
-              const matchScheduled = !d.scheduled_time && rawComment.match(/\[НА ЧАС:\s*([^\]]+)\]/i);
-              const scheduledTime = d.scheduled_time || d.scheduledTime || (matchScheduled ? matchScheduled[1].trim() : undefined);
-              const timingType = d.timing_type || d.timingType || (scheduledTime ? 'scheduled' : 'asap');
-              let cleanComment = matchScheduled ? rawComment.replace(/\[НА ЧАС:\s*[^\]]+\]\s*/i, '').trim() : rawComment;
-              const matchFirstOrder = cleanComment.match(/\[1\.\s*ZAMÓWIENIE:\s*-[0-9]+%\s*\(-([0-9]+)\s*zł\)\]/i);
-              const firstOrderDiscount = Number(d.first_order_discount ?? d.firstOrderDiscount ?? (matchFirstOrder ? matchFirstOrder[1] : 0)) || undefined;
-              if (matchFirstOrder) {
-                cleanComment = cleanComment.replace(/\[1\.\s*ZAMÓWIENIE:\s*-[0-9]+%\s*\(-[0-9]+\s*zł\)\]\s*/i, '').trim();
-              }
-              const matchBirthday = cleanComment.match(/\[🎂\s*URODZINY\s*-[0-9]+%\s*\(-([0-9]+)\s*zł\)[^\]]*\]/i);
-              const birthdayDiscount = Number(d.birthday_discount ?? d.birthdayDiscount ?? (matchBirthday ? matchBirthday[1] : 0)) || undefined;
-              const isBirthday = Boolean(d.is_birthday || d.isBirthday || matchBirthday || /URODZINY/i.test(rawComment));
-              if (matchBirthday) {
-                cleanComment = cleanComment.replace(/\[🎂\s*URODZINY[^\]]*\]\s*/i, '').trim();
-              }
-              const matchChopsticks = cleanComment.match(/\[ПАЛИЧКИ:\s*([0-9]+)\]/i);
-              if (matchChopsticks) {
-                cleanComment = cleanComment.replace(/\[ПАЛИЧКИ:\s*[0-9]+\]\s*/i, '').trim();
-              }
-              const parsedPersonsCount =
-                typeof d.persons_count === 'number'
-                  ? d.persons_count
-                  : typeof d.personsCount === 'number'
-                    ? d.personsCount
-                    : matchChopsticks
-                      ? Number(matchChopsticks[1])
-                      : 1;
+            .map((d: any) => mapOrderRow(d, localAcceptedMap));
 
-              return {
-                id: String(d.id || ''),
-                customer_name: d.customer_name || d.name || 'Клієнт',
-                name: d.customer_name || d.name || 'Клієнт',
-                phone: d.phone || '',
-                delivery_method: d.delivery_method || d.deliveryMethod || 'delivery',
-                deliveryMethod: d.delivery_method || d.deliveryMethod || 'delivery',
-                address: d.address,
-                payment_method: d.payment_method || d.paymentMethod || 'blik_online',
-                paymentMethod: d.payment_method || d.paymentMethod || 'blik_online',
-                changeFrom: d.change_from || d.changeFrom,
-                comment: cleanComment,
-                firstOrderDiscount: firstOrderDiscount,
-                first_order_discount: firstOrderDiscount,
-                isBirthday: isBirthday || undefined,
-                birthdayDiscount: birthdayDiscount,
-                personsCount: parsedPersonsCount,
-                timing_type: timingType,
-                timingType: timingType,
-                scheduled_time: scheduledTime,
-                scheduledTime: scheduledTime,
-                items: Array.isArray(d.items) ? d.items : [],
-                subtotal: Number(d.subtotal || 0),
-                delivery_fee: Number(d.delivery_fee ?? d.deliveryFee ?? 0),
-                deliveryFee: Number(d.delivery_fee ?? d.deliveryFee ?? 0),
-                total: Number(d.total || 0),
-                status: d.status || 'pending',
-                created_at: d.created_at || d.createdAt || new Date().toISOString(),
-                accepted_at: d.accepted_at || d.acceptedAt || localAcceptedMap[String(d.id)],
-                acceptedAt: d.accepted_at || d.acceptedAt || localAcceptedMap[String(d.id)],
-              };
-            });
+          if (cutoffMs < loadedHistorySinceRef.current) {
+            loadedHistorySinceRef.current = cutoffMs;
+          }
         }
       }
 
-      // Синхронізуємо LocalStorage: якщо замовлення було видалено з бази Supabase, прибираємо його і з локального кешу браузера
+      // Синхронізуємо LocalStorage тільки в межах свіжого 48-годинного вікна, щоб не видаляти старішу історію
       if (typeof window !== 'undefined' && isSupabaseConfigured && !rlsIssue) {
         try {
           const local = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
           if (Array.isArray(local) && local.length > 0) {
-            const existingIds = new Set(loaded.map((o) => o.id));
-            const filteredLocal = local.filter((item: any) => item && item.id && existingIds.has(String(item.id)));
+            const existingIds = new Set(loadedRecent.map((o) => o.id));
+            const filteredLocal = local.filter((item: any) => {
+              if (!item || !item.id) return false;
+              const itemTime = new Date(item.created_at || item.createdAt || 0).getTime();
+              if (!isNaN(itemTime) && itemTime < cutoffMs) return true;
+              return existingIds.has(String(item.id));
+            });
             if (filteredLocal.length !== local.length) {
               localStorage.setItem('max-sushi-orders', JSON.stringify(filteredLocal));
             }
@@ -1014,11 +1096,25 @@ export default function AdminPage() {
         }
       }
 
-      loaded.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-      setOrders(loaded);
+      loadedRecent.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      // Об'єднуємо свіже вікно з уже підвантаженим вручну архівом (старіше 48 год), не затираючи його при поллінгу
+      const activeStatuses = new Set(['pending', 'confirmed', 'preparing', 'in_delivery']);
+      setOrders((prev) => {
+        const recentIds = new Set(loadedRecent.map((o) => o.id));
+        const preservedArchived = prev.filter((o) => {
+          if (recentIds.has(o.id)) return false;
+          if (activeStatuses.has(o.status)) return false;
+          const t = new Date(o.created_at).getTime();
+          return !isNaN(t) && t < cutoffMs;
+        });
+        return [...loadedRecent, ...preservedArchived].sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        );
+      });
       setOrderRlsNotice(rlsIssue);
 
-      const hasAnyPending = loaded.some((o) => o.status === 'pending');
+      const hasAnyPending = loadedRecent.some((o) => o.status === 'pending');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('admin-orders-updated', { detail: { hasPending: hasAnyPending } }));
       }
@@ -1026,14 +1122,14 @@ export default function AdminPage() {
       // Перемикаємо на вкладку "Нові" ЛИШЕ один раз при отриманні дійсно нового замовлення
       if (isFirstOrdersLoadRef.current) {
         isFirstOrdersLoadRef.current = false;
-        knownOrderIdsRef.current = new Set(loaded.map((o) => o.id));
-        if (loaded.some((o) => o.status === 'pending')) {
+        knownOrderIdsRef.current = new Set(loadedRecent.map((o) => o.id));
+        if (loadedRecent.some((o) => o.status === 'pending')) {
           setOrderStatusFilter('pending');
         }
         // Автоматично синхронізуємо всіх незареєстрованих клієнтів із таблиці orders у таблицю guests
         syncGuestsFromOrders();
       } else {
-        const hasBrandNewPendingOrder = loaded.some(
+        const hasBrandNewPendingOrder = loadedRecent.some(
           (o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id)
         );
 
@@ -1042,17 +1138,144 @@ export default function AdminPage() {
           if (storeSettings.soundNotificationsEnabled) {
             playOrderSound();
           }
-          const firstNew = loaded.find((o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id));
+          const firstNew = loadedRecent.find((o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id));
           showPushNotification(firstNew?.id, firstNew?.customer_name, firstNew?.total);
           setUnreadOrderCount((prev) => prev + 1);
         }
 
-        knownOrderIdsRef.current = new Set(loaded.map((o) => o.id));
+        loadedRecent.forEach((o) => knownOrderIdsRef.current.add(o.id));
       }
     } catch (err) {
       console.warn('Failed to load orders:', err);
     } finally {
       if (showLoading) setIsLoadingOrders(false);
+    }
+  };
+
+  // Ручне дозавантаження архівних замовлень (пагінація по 50 шт. за кнопкою "Показати старіші")
+  const loadOlderOrders = async (batchLimit = ORDERS_PAGE_LIMIT) => {
+    if (!isSupabaseConfigured || isLoadingOlderOrders || !hasMoreOlderOrders) return;
+    setIsLoadingOlderOrders(true);
+    try {
+      const localAcceptedMap = getLocalAcceptedMap();
+      const oldestLoaded = orders.reduce<number>((minTs, o) => {
+        const ts = new Date(o.created_at).getTime();
+        return !isNaN(ts) && ts < minTs ? ts : minTs;
+      }, Date.now() - ORDERS_RECENT_WINDOW_HOURS * 60 * 60 * 1000);
+      const cursorIso = new Date(oldestLoaded).toISOString();
+
+      const { data, error } = await queryOrdersWithColumns((cols) =>
+        supabase
+          .from('orders')
+          .select(cols)
+          .neq('id', '__settings__')
+          .lt('created_at', cursorIso)
+          .order('created_at', { ascending: false })
+          .limit(batchLimit)
+      );
+
+      if (error) {
+        console.warn('Supabase load older orders notice:', error.message);
+        return;
+      }
+
+      const batch = (data || [])
+        .filter((d: any) => d.id !== '__settings__')
+        .map((d: any) => mapOrderRow(d, localAcceptedMap));
+
+      if (batch.length < batchLimit) {
+        setHasMoreOlderOrders(false);
+        loadedFullHistoryRef.current = true;
+      }
+
+      if (batch.length > 0) {
+        const earliestInBatch = new Date(batch[batch.length - 1].created_at).getTime();
+        if (!isNaN(earliestInBatch) && earliestInBatch < loadedHistorySinceRef.current) {
+          loadedHistorySinceRef.current = earliestInBatch;
+        }
+
+        setOrders((prev) => {
+          const map = new Map<string, AdminOrder>();
+          prev.forEach((o) => map.set(o.id, o));
+          batch.forEach((o) => {
+            if (!map.has(o.id)) map.set(o.id, o);
+          });
+          return Array.from(map.values()).sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to load older orders:', err);
+    } finally {
+      setIsLoadingOlderOrders(false);
+    }
+  };
+
+  // Дозавантаження історії на вимогу при відкритті вкладки "Статистика" (7 / 30 днів / весь час)
+  const loadOrdersForStatsPeriod = async (period: 'today' | '7days' | '30days' | 'all') => {
+    if (!isSupabaseConfigured || period === 'today' || loadedFullHistoryRef.current) return;
+
+    const nowMs = Date.now();
+    const requiredSinceMs =
+      period === '7days'
+        ? nowMs - 10 * 24 * 60 * 60 * 1000
+        : period === '30days'
+          ? nowMs - 40 * 24 * 60 * 60 * 1000
+          : 0; // 'all'
+
+    if (requiredSinceMs > 0 && loadedHistorySinceRef.current <= requiredSinceMs) {
+      return;
+    }
+
+    setIsLoadingOrders(true);
+    try {
+      const localAcceptedMap = getLocalAcceptedMap();
+      const { data, error } = await queryOrdersWithColumns((cols) => {
+        let query = supabase
+          .from('orders')
+          .select(cols)
+          .neq('id', '__settings__')
+          .order('created_at', { ascending: false });
+
+        if (requiredSinceMs > 0) {
+          query = query.gte('created_at', new Date(requiredSinceMs).toISOString()).limit(500);
+        } else {
+          query = query.limit(1000);
+        }
+        return query;
+      });
+
+      if (!error && data) {
+        const fetched = data
+          .filter((d: any) => d.id !== '__settings__')
+          .map((d: any) => mapOrderRow(d, localAcceptedMap));
+
+        if (period === 'all' || fetched.length < (requiredSinceMs > 0 ? 500 : 1000)) {
+          if (period === 'all') {
+            loadedFullHistoryRef.current = true;
+            setHasMoreOlderOrders(false);
+          }
+        }
+        if (requiredSinceMs > 0 && requiredSinceMs < loadedHistorySinceRef.current) {
+          loadedHistorySinceRef.current = requiredSinceMs;
+        }
+
+        setOrders((prev) => {
+          const map = new Map<string, AdminOrder>();
+          fetched.forEach((o) => map.set(o.id, o));
+          prev.forEach((o) => {
+            if (!map.has(o.id)) map.set(o.id, o);
+          });
+          return Array.from(map.values()).sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to load orders for stats period:', err);
+    } finally {
+      setIsLoadingOrders(false);
     }
   };
 
@@ -1988,7 +2211,7 @@ export default function AdminPage() {
   useEffect(() => {
     if (session) {
       loadMenu();
-      loadOrders();
+      loadOrders(true, { syncSettings: true });
       loadCustomerBaseCounts();
 
       const channel = supabase
@@ -1997,8 +2220,23 @@ export default function AdminPage() {
           'postgres_changes',
           { event: '*', schema: 'public', table: 'orders' },
           (payload) => {
+            const changedRow = (payload.new || payload.old) as any;
+
+            // Окрема обробка службового рядка '__settings__' без перезавантаження всіх замовлень і звуку
+            if (changedRow?.id === '__settings__') {
+              const rawComment = (payload.new as any)?.comment;
+              if (typeof rawComment === 'string' && rawComment.trim()) {
+                try {
+                  applySyncedStoreSettings(JSON.parse(rawComment));
+                  return;
+                } catch {}
+              }
+              syncAdminStoreSettings();
+              return;
+            }
+
             console.log('Realtime orders change detected:', payload);
-            loadOrders(false);
+            loadOrders(false, { syncSettings: false });
             if (payload.eventType === 'INSERT') {
               playOrderSound();
               setOrderStatusFilter('pending');
@@ -2010,23 +2248,42 @@ export default function AdminPage() {
         )
         .subscribe();
 
-      // Періодичне автооновлення раз на 25 секунд
+      // Резервний поллінг раз на 60 секунд (основна доставка подій — через Realtime), зупиняється при неактивній вкладці
       const interval = setInterval(() => {
-        loadOrders(false);
-      }, 25000);
+        if (typeof document !== 'undefined' && document.hidden) {
+          return;
+        }
+        loadOrders(false, { syncSettings: false });
+      }, ORDERS_POLL_INTERVAL_MS);
+
+      // Миттєве оновлення при поверненні на вкладку (не частіше ніж раз на 45 сек)
+      const handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && !document.hidden) {
+          if (Date.now() - lastOrdersFetchAtRef.current >= ORDERS_VISIBILITY_COOLDOWN_MS) {
+            loadOrders(false, { syncSettings: true });
+          }
+        }
+      };
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
 
       return () => {
         supabase.removeChannel(channel);
         clearInterval(interval);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
       };
     }
   }, [session]);
 
   useEffect(() => {
-    if (activeTab === 'stats') {
+    if (session && activeTab === 'stats') {
       loadCustomerBaseCounts();
+      loadOrdersForStatsPeriod(statsPeriod);
     }
-  }, [activeTab]);
+  }, [session, activeTab, statsPeriod]);
 
   // Обробник входу із захистом від перебору пароля (brute-force) та перевіркою прав
   const handleLogin = async (e: React.FormEvent) => {
@@ -4951,10 +5208,26 @@ export default function AdminPage() {
                   <div className="w-14 h-14 rounded-full bg-[#181824] flex items-center justify-center mx-auto text-zinc-500">
                     <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <h3 className="text-base font-bold text-white">Немає доставлених замовлень</h3>
+                  <h3 className="text-base font-bold text-white">Немає доставлених замовлень за останні 48 год</h3>
                   <p className="text-xs text-zinc-400 max-w-sm mx-auto">
-                    Тут збиратимуться всі виконані замовлення, згруповані по днях із касою за кожен день.
+                    Для економії трафіку БД за замовчуванням завантажуються замовлення за останні 48 годин. Старіший архів можна підвантажити кнопкою нижче.
                   </p>
+                  {hasMoreOlderOrders && isSupabaseConfigured && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => loadOlderOrders()}
+                        disabled={isLoadingOlderOrders}
+                        style={{
+                          clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                        }}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#181826] hover:bg-[#222236] border border-white/15 hover:border-[#e50914]/60 text-white text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        <History className={cn('w-4 h-4 text-[#e50914]', isLoadingOlderOrders && 'animate-spin')} />
+                        <span>{isLoadingOlderOrders ? 'Завантаження архіву...' : 'Показати старіші'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -5010,6 +5283,24 @@ export default function AdminPage() {
                       </div>
                     );
                   })}
+
+                  {/* Кнопка пагінації архівних замовлень */}
+                  {hasMoreOlderOrders && isSupabaseConfigured && (
+                    <div className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => loadOlderOrders()}
+                        disabled={isLoadingOlderOrders}
+                        style={{
+                          clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                        }}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#151522] hover:bg-[#1e1e30] border border-white/15 hover:border-[#e50914]/60 text-zinc-200 hover:text-white text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        <History className={cn('w-4 h-4 text-[#e50914]', isLoadingOlderOrders && 'animate-spin')} />
+                        <span>{isLoadingOlderOrders ? 'Завантаження архіву...' : `Показати старіші (+${ORDERS_PAGE_LIMIT})`}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )
             ) : filteredOrders.length === 0 ? (
@@ -5031,10 +5322,42 @@ export default function AdminPage() {
                   {orderStatusFilter === 'delivered' && 'Тут зберігаються замовлення, які вже успішно передані клієнту.'}
                   {orderStatusFilter === 'cancelled' && 'Скасовані замовлення зʼявляються тут з можливістю їх відновлення.'}
                 </p>
+                {orderStatusFilter === 'cancelled' && hasMoreOlderOrders && isSupabaseConfigured && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => loadOlderOrders()}
+                      disabled={isLoadingOlderOrders}
+                      style={{
+                        clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#181826] hover:bg-[#222236] border border-white/15 hover:border-[#e50914]/60 text-white text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      <History className={cn('w-4 h-4 text-[#e50914]', isLoadingOlderOrders && 'animate-spin')} />
+                      <span>{isLoadingOlderOrders ? 'Завантаження архіву...' : 'Показати старіші'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-4">
                 {filteredOrders.map((order, idx) => renderOrderCard(order, idx, idx === 0 && orderStatusFilter === 'in_progress'))}
+                {orderStatusFilter === 'cancelled' && hasMoreOlderOrders && isSupabaseConfigured && (
+                  <div className="pt-2 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => loadOlderOrders()}
+                      disabled={isLoadingOlderOrders}
+                      style={{
+                        clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#151522] hover:bg-[#1e1e30] border border-white/15 hover:border-[#e50914]/60 text-zinc-200 hover:text-white text-xs font-bold uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      <History className={cn('w-4 h-4 text-[#e50914]', isLoadingOlderOrders && 'animate-spin')} />
+                      <span>{isLoadingOlderOrders ? 'Завантаження архіву...' : `Показати старіші (+${ORDERS_PAGE_LIMIT})`}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
