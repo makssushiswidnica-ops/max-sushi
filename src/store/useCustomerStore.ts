@@ -205,7 +205,7 @@ export const findGuestByPhone = async (phone: string): Promise<GuestProfile | nu
     try {
       const { data, error } = await supabase
         .from('guests')
-        .select('*')
+        .select('id,phone,name,address,orders_count,last_order_id,created_at,updated_at')
         .ilike('phone', buildPhoneIlikePattern(digits))
         .limit(1);
 
@@ -758,7 +758,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
         if (isEmailLogin && cleanEmail) {
           const { data } = await supabase
             .from('customers')
-            .select('*')
+            .select('id,phone,name,email,password,address,created_at')
             .ilike('email', cleanEmail)
             .limit(10);
           remoteUsers = data;
@@ -767,7 +767,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
           if (phoneNeedle) {
             const { data } = await supabase
               .from('customers')
-              .select('*')
+              .select('id,phone,name,email,password,address,created_at')
               .ilike('phone', buildPhoneIlikePattern(phoneNeedle))
               .limit(10);
             remoteUsers = data;
@@ -942,12 +942,35 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     // 2. Додаємо або оновлюємо замовлення з Supabase
     if (isSupabaseConfigured) {
       try {
-        const { data, error } = await supabase
+        const CUSTOMER_ORDERS_FULL =
+          'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at,timing_type,scheduled_time,scheduled_date,persons_count,change_from';
+        const CUSTOMER_ORDERS_COMPAT =
+          'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at';
+
+        let { data, error } = await supabase
           .from('orders')
-          .select('*')
+          .select(CUSTOMER_ORDERS_FULL)
+          .neq('id', '__settings__')
           .ilike('phone', `%${digits}%`)
           .order('created_at', { ascending: false })
           .limit(30);
+
+        if (
+          error &&
+          (error.code === '42703' ||
+            error.message?.toLowerCase().includes('column') ||
+            error.message?.toLowerCase().includes('does not exist'))
+        ) {
+          const compatRes = await supabase
+            .from('orders')
+            .select(CUSTOMER_ORDERS_COMPAT)
+            .neq('id', '__settings__')
+            .ilike('phone', `%${digits}%`)
+            .order('created_at', { ascending: false })
+            .limit(30);
+          data = compatRes.data as any;
+          error = compatRes.error;
+        }
 
         if (!error && data) {
           data.forEach((d: any) => {

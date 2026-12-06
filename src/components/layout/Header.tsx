@@ -10,9 +10,13 @@ import { useCustomerStore, normalizePhone, isBirthdayToday } from '@/store/useCu
 import { useI18n } from '@/lib/i18nContext';
 import { brandTheme, getStoreStatus } from '@/config/theme';
 import { formatPrice, cn } from '@/lib/utils';
-import { supabase, isSupabaseConfigured, fetchStoreSettings } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured, fetchStoreSettings, SyncedStoreSettings } from '@/lib/supabase';
 
-export function Header() {
+interface HeaderProps {
+  initialStoreSettings?: SyncedStoreSettings | null;
+}
+
+export function Header({ initialStoreSettings }: HeaderProps = {}) {
   const router = useRouter();
   const { locale, t } = useI18n();
   const toggleCart = useCartStore((s) => s.toggleOpen);
@@ -158,8 +162,7 @@ export function Header() {
   useEffect(() => {
     setMounted(true);
 
-    // Синхронізація глобальних налаштувань магазину (стоп-кран замовлень, час приготування, тарифи доставки)
-    fetchStoreSettings().then((synced) => {
+    const applyStoreSettings = (synced: SyncedStoreSettings | null) => {
       if (synced) {
         const settingsUpdates: Record<string, any> = {};
         if (typeof synced.isOrdersPaused === 'boolean') {
@@ -199,7 +202,14 @@ export function Header() {
         }
       }
       settingsHydratedRef.current = true;
-    });
+    };
+
+    // Якщо налаштування вже прийшли із серверного кешу Next.js — не робимо зайвий клієнтський запит до Supabase
+    if (initialStoreSettings) {
+      applyStoreSettings(initialStoreSettings);
+    } else {
+      fetchStoreSettings().then(applyStoreSettings);
+    }
 
     if (isSupabaseConfigured) {
       const channel = supabase
@@ -401,7 +411,9 @@ export function Header() {
     window.addEventListener('storage', onOrdersUpdate);
 
     let channel: any = null;
-    if (isSupabaseConfigured) {
+    const ensureOrdersChannel = () => {
+      if (channel || !isSupabaseConfigured) return;
+      if (!isAdminActive && !useCustomerStore.getState().customer?.phone) return;
       channel = supabase
         .channel('header-admin-realtime')
         .on(
@@ -422,15 +434,19 @@ export function Header() {
           }
         )
         .subscribe();
-    }
+    };
+    ensureOrdersChannel();
 
-    // Резервний поллінг раз на 60 сек лише при активній вкладці (Realtime обробляє події миттєво)
+    // Резервний поллінг раз на 60 сек лише для адміна або авторизованого клієнта при активній вкладці
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      ensureOrdersChannel();
       if (isAdminActive) {
         checkPendingOrders();
       }
-      checkCustomerOrderStatus();
+      if (useCustomerStore.getState().customer?.phone) {
+        checkCustomerOrderStatus();
+      }
     }, 60000);
 
     return () => {

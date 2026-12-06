@@ -21,7 +21,12 @@ const PRODUCT_ITEM_CLASS = 'w-full sm:w-[calc(50%-10px)] lg:w-[calc((100%-40px)/
 const COMPACT_CONTAINER_CLASS = 'flex flex-wrap justify-center gap-2.5 sm:gap-3.5 md:gap-4';
 const COMPACT_ITEM_CLASS = 'w-[calc(50%-5px)] sm:w-[calc((100%-28px)/3)] md:w-[calc((100%-42px)/4)] lg:w-[calc((100%-64px)/5)] xl:w-[calc((100%-80px)/6)] max-w-[195px] sm:max-w-[210px] flex';
 
-export function MenuCatalog() {
+interface MenuCatalogProps {
+  initialCategories?: Category[];
+  initialProducts?: Product[];
+}
+
+export function MenuCatalog({ initialCategories, initialProducts }: MenuCatalogProps = {}) {
   const { locale } = useI18n();
   const setMenuProducts = useCartStore((s) => s.setMenuProducts);
   const setMenuCategories = useCartStore((s) => s.setMenuCategories);
@@ -29,12 +34,24 @@ export function MenuCatalog() {
   const giftPromo = useSettingsStore((s) => s.giftPromo);
   const eventCombosPromo = useSettingsStore((s) => s.eventCombosPromo);
 
-  // Динамічний стан меню з Supabase (з надійним резервним fallback на mockData)
-  const [categoriesList, setCategoriesList] = useState<Category[]>(defaultCategories);
-  const [productsList, setProductsList] = useState<Product[]>(defaultProducts);
+  const hasInitialData = Boolean(initialCategories?.length && initialProducts?.length);
 
-  // Завантаження меню з бази даних при ініціалізації
+  // Динамічний стан меню із серверного кешу Next.js (з резервним fallback на mockData)
+  const [categoriesList, setCategoriesList] = useState<Category[]>(
+    initialCategories?.length ? initialCategories : defaultCategories
+  );
+  const [productsList, setProductsList] = useState<Product[]>(
+    initialProducts?.length ? initialProducts : defaultProducts
+  );
+
+  // Синхронізація із глобальним стором; прямий клієнтський запит до Supabase виконується лише якщо SSR-дані відсутні
   useEffect(() => {
+    if (hasInitialData) {
+      if (initialCategories?.length) setMenuCategories(initialCategories);
+      if (initialProducts?.length) setMenuProducts(initialProducts);
+      return;
+    }
+
     let isMounted = true;
     fetchMenuData().then((data) => {
       if (isMounted) {
@@ -53,7 +70,7 @@ export function MenuCatalog() {
     return () => {
       isMounted = false;
     };
-  }, [setMenuProducts, setMenuCategories]);
+  }, [hasInitialData, initialCategories, initialProducts, setMenuProducts, setMenuCategories]);
 
   // Фільтрація та сортування страв для розділу промоцій:
   // 1. Подарунковий рол першим (якщо акція увімкнена)

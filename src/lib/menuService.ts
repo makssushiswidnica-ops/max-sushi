@@ -8,6 +8,104 @@ export interface MenuData {
   products: Product[];
 }
 
+// Явні списки колонок для публічного каталогу (без select('*') для економії PostgREST Egress)
+export const PUBLIC_CATEGORIES_SELECT = 'id,name,icon,image,sort_order';
+export const PUBLIC_PRODUCTS_SELECT =
+  'id,category_id,name,description,price,weight,pieces,image,images,badge,ingredients,nutrition,is_available';
+
+/**
+ * Повідомляє сервер Next.js про зміну меню для миттєвого скидання кешу (revalidateTag)
+ */
+export async function triggerMenuCacheRevalidate(scope: 'menu' | 'settings' | 'all' = 'menu'): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/menu/revalidate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope }),
+    });
+  } catch {
+    // Не блокуємо роботу адмінки при тимчасовій мережевій помилці
+  }
+}
+
+/**
+ * Нормалізує сирі рядки categories та products із Supabase у типізоване MenuData
+ */
+export function normalizeMenuRows(rawCategories: any[], rawProducts: any[]): MenuData {
+  if (!rawCategories?.length || !rawProducts?.length) {
+    return { categories: defaultCategories, products: defaultProducts };
+  }
+
+  const categories: Category[] = rawCategories.map((cat: any) => ({
+    id: cat.id,
+    name: cat.name,
+    icon: cat.icon || 'CircleDot',
+    image: cat.image || '',
+  }));
+
+  const defaultSkuMap = new Map(defaultProducts.map((p, idx) => [p.id, p.sku || String(idx + 1)]));
+
+  const products: Product[] = rawProducts.map((prod: any, idx: number) => ({
+    id: prod.id,
+    sku: prod.sku || prod.nutrition?.sku || defaultSkuMap.get(prod.id) || String(idx + 1),
+    discountPercent: (prod.discount_percent !== undefined ? prod.discount_percent : prod.nutrition?.discountPercent) || 0,
+    categoryId: prod.category_id,
+    name: prod.name,
+    description: prod.description,
+    price: Number(prod.price),
+    weight: Number(prod.weight),
+    pieces: prod.pieces ? Number(prod.pieces) : undefined,
+    image: prod.image || '',
+    images: prod.images || [],
+    badge: prod.badge || undefined,
+    ingredients: prod.ingredients || { pl: [], uk: [] },
+    nutrition: prod.nutrition || { calories: 0, proteins: 0, fats: 0, carbs: 0 },
+    isAvailable: Boolean(prod.is_available),
+    canBeBaked: prod.can_be_baked !== undefined
+      ? Boolean(prod.can_be_baked)
+      : (prod.nutrition?.canBeBaked !== undefined
+        ? Boolean(prod.nutrition?.canBeBaked)
+        : prod.id === 'maki-losos'),
+    canBeTempura: prod.can_be_tempura !== undefined
+      ? Boolean(prod.can_be_tempura)
+      : (prod.nutrition?.canBeTempura !== undefined
+        ? Boolean(prod.nutrition?.canBeTempura)
+        : (prod.category_id === 'mini-maki' && prod.id !== 'maki-ogorek')),
+    bakedPrice: prod.baked_price !== undefined
+      ? Number(prod.baked_price)
+      : (prod.nutrition?.bakedPrice !== undefined
+        ? Number(prod.nutrition?.bakedPrice)
+        : 1),
+    tempuraPrice: prod.tempura_price !== undefined
+      ? Number(prod.tempura_price)
+      : (prod.nutrition?.tempuraPrice !== undefined
+        ? Number(prod.nutrition?.tempuraPrice)
+        : 2),
+    allergens: Array.isArray(prod.allergens)
+      ? prod.allergens
+      : (Array.isArray(prod.nutrition?.allergens)
+        ? prod.nutrition.allergens
+        : (DEFAULT_PRODUCT_ALLERGENS[prod.id] || [])),
+  }));
+
+  // Впорядковуємо страви послідовно за категоріями меню (Міні-макі -> Футомакі -> Роли тощо)
+  const categoryOrderMap = new Map(categories.map((c, idx) => [c.id, idx]));
+  const defaultProductIndexMap = new Map(defaultProducts.map((p, idx) => [p.id, idx]));
+
+  products.sort((a, b) => {
+    const catA = categoryOrderMap.get(a.categoryId) ?? 999;
+    const catB = categoryOrderMap.get(b.categoryId) ?? 999;
+    if (catA !== catB) return catA - catB;
+
+    const idxA = defaultProductIndexMap.get(a.id) ?? 9999;
+    const idxB = defaultProductIndexMap.get(b.id) ?? 9999;
+    return idxA - idxB;
+  });
+
+  return { categories, products };
+}
+
 /**
  * Отримує всі категорії та страви з бази даних Supabase.
  * Якщо база порожня або недоступна, безпечно повертає локальні default mock-дані.
@@ -19,8 +117,8 @@ export async function fetchMenuData(): Promise<MenuData> {
 
   try {
     const [categoriesRes, productsRes] = await Promise.all([
-      supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-      supabase.from('products').select('*').order('id', { ascending: true }),
+      supabase.from('categories').select(PUBLIC_CATEGORIES_SELECT).order('sort_order', { ascending: true }),
+      supabase.from('products').select(PUBLIC_PRODUCTS_SELECT).order('id', { ascending: true }),
     ]);
 
     if (categoriesRes.error || productsRes.error) {
@@ -28,78 +126,7 @@ export async function fetchMenuData(): Promise<MenuData> {
       return { categories: defaultCategories, products: defaultProducts };
     }
 
-    // Якщо в базі поки немає категорій чи товарів, повертаємо mockData
-    if (!categoriesRes.data?.length || !productsRes.data?.length) {
-      return { categories: defaultCategories, products: defaultProducts };
-    }
-
-    const categories: Category[] = categoriesRes.data.map((cat: any) => ({
-      id: cat.id,
-      name: cat.name,
-      icon: cat.icon || 'CircleDot',
-      image: cat.image || '',
-    }));
-
-    const defaultSkuMap = new Map(defaultProducts.map((p, idx) => [p.id, p.sku || String(idx + 1)]));
-
-    const products: Product[] = productsRes.data.map((prod: any, idx: number) => ({
-      id: prod.id,
-      sku: prod.sku || prod.nutrition?.sku || defaultSkuMap.get(prod.id) || String(idx + 1),
-      discountPercent: (prod.discount_percent !== undefined ? prod.discount_percent : prod.nutrition?.discountPercent) || 0,
-      categoryId: prod.category_id,
-      name: prod.name,
-      description: prod.description,
-      price: Number(prod.price),
-      weight: Number(prod.weight),
-      pieces: prod.pieces ? Number(prod.pieces) : undefined,
-      image: prod.image || '',
-      images: prod.images || [],
-      badge: prod.badge || undefined,
-      ingredients: prod.ingredients || { pl: [], uk: [] },
-      nutrition: prod.nutrition || { calories: 0, proteins: 0, fats: 0, carbs: 0 },
-      isAvailable: Boolean(prod.is_available),
-      canBeBaked: prod.can_be_baked !== undefined
-        ? Boolean(prod.can_be_baked)
-        : (prod.nutrition?.canBeBaked !== undefined
-          ? Boolean(prod.nutrition?.canBeBaked)
-          : prod.id === 'maki-losos'),
-      canBeTempura: prod.can_be_tempura !== undefined
-        ? Boolean(prod.can_be_tempura)
-        : (prod.nutrition?.canBeTempura !== undefined
-          ? Boolean(prod.nutrition?.canBeTempura)
-          : (prod.category_id === 'mini-maki' && prod.id !== 'maki-ogorek')),
-      bakedPrice: prod.baked_price !== undefined
-        ? Number(prod.baked_price)
-        : (prod.nutrition?.bakedPrice !== undefined
-          ? Number(prod.nutrition?.bakedPrice)
-          : 1),
-      tempuraPrice: prod.tempura_price !== undefined
-        ? Number(prod.tempura_price)
-        : (prod.nutrition?.tempuraPrice !== undefined
-          ? Number(prod.nutrition?.tempuraPrice)
-          : 2),
-      allergens: Array.isArray(prod.allergens)
-        ? prod.allergens
-        : (Array.isArray(prod.nutrition?.allergens)
-          ? prod.nutrition.allergens
-          : (DEFAULT_PRODUCT_ALLERGENS[prod.id] || [])),
-    }));
-
-    // Впорядковуємо страви послідовно за категоріями меню (Міні-макі -> Футомакі -> Роли тощо)
-    const categoryOrderMap = new Map(categories.map((c, idx) => [c.id, idx]));
-    const defaultProductIndexMap = new Map(defaultProducts.map((p, idx) => [p.id, idx]));
-
-    products.sort((a, b) => {
-      const catA = categoryOrderMap.get(a.categoryId) ?? 999;
-      const catB = categoryOrderMap.get(b.categoryId) ?? 999;
-      if (catA !== catB) return catA - catB;
-
-      const idxA = defaultProductIndexMap.get(a.id) ?? 9999;
-      const idxB = defaultProductIndexMap.get(b.id) ?? 9999;
-      return idxA - idxB;
-    });
-
-    return { categories, products };
+    return normalizeMenuRows(categoriesRes.data || [], productsRes.data || []);
   } catch (err) {
     console.warn('Error fetching menu from Supabase, falling back to mockData:', err);
     return { categories: defaultCategories, products: defaultProducts };
@@ -341,6 +368,7 @@ export async function updateProduct(id: string, updates: Partial<Product>): Prom
       return { success: false, error: error.message };
     }
 
+    triggerMenuCacheRevalidate('menu');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -385,6 +413,7 @@ export async function createProduct(product: Product): Promise<{ success: boolea
       return { success: false, error: error.message };
     }
 
+    triggerMenuCacheRevalidate('menu');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -405,6 +434,7 @@ export async function deleteProduct(id: string): Promise<{ success: boolean; err
       return { success: false, error: error.message };
     }
 
+    triggerMenuCacheRevalidate('menu');
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -431,13 +461,14 @@ export async function createCategory(category: {
         image: category.image || '',
         sort_order: category.sort_order ?? 99,
       })
-      .select()
+      .select(PUBLIC_CATEGORIES_SELECT)
       .single();
 
     if (error) {
       return { success: false, error: error.message };
     }
 
+    triggerMenuCacheRevalidate('menu');
     return {
       success: true,
       data: {

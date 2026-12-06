@@ -11,6 +11,7 @@ import { CustomerDrawer } from '@/components/customer/CustomerDrawer';
 import { ProductModal } from '@/components/menu/ProductModal';
 import { CheckoutModal } from '@/components/checkout/CheckoutModal';
 import { Footer } from '@/components/layout/Footer';
+import { getCachedStoreSettings } from '@/lib/serverMenuCache';
 
 export function generateStaticParams() {
   return locales.map((locale) => ({ locale }));
@@ -300,6 +301,8 @@ export default async function LocaleLayout({
         ],
   };
 
+  const initialStoreSettings = await getCachedStoreSettings();
+
   return (
     <I18nProvider locale={locale} dictionary={dictionary}>
       <script
@@ -311,7 +314,7 @@ export default async function LocaleLayout({
         dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
       />
       <div suppressHydrationWarning className="flex flex-col min-h-screen">
-        <Header />
+        <Header initialStoreSettings={initialStoreSettings} />
         <main className="flex-1">{children}</main>
         <Footer />
         

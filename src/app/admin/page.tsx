@@ -178,6 +178,8 @@ const ORDERS_RECENT_WINDOW_HOURS = 48;
 const ORDERS_PAGE_LIMIT = 50;
 const ORDERS_POLL_INTERVAL_MS = 60000;
 const ORDERS_VISIBILITY_COOLDOWN_MS = 45000;
+const VERSION_CHECK_INTERVAL_MS = 7 * 60 * 1000; // Перевірка нової версії деплою кожні 7 хв
+const VERSION_CHECK_MIN_GAP_MS = 5 * 60 * 1000;
 
 const ALLOWED_ADMIN_EMAILS = ['makssushiswidnica@gmail.com'];
 const isAllowedAdmin = (userEmail?: string | null): boolean =>
@@ -229,6 +231,18 @@ export default function AdminPage() {
   const lastOrdersFetchAtRef = useRef<number>(0);
   const loadedHistorySinceRef = useRef<number>(Date.now());
   const loadedFullHistoryRef = useRef<boolean>(false);
+  const hasSyncedGuestsRef = useRef<boolean>(false);
+
+  // Захист від «вічних вкладок»: автооновлення сторінки при виході нового деплою
+  const initialBuildVersionRef = useRef<string | null>(process.env.NEXT_PUBLIC_BUILD_VERSION || null);
+  const lastVersionCheckAtRef = useRef<number>(0);
+  const pendingVersionReloadRef = useRef<boolean>(false);
+  const isEditingBusyRef = useRef<boolean>(false);
+
+  // Захист локальних полів конструктора акцій/маркетингу від перезапису фоновою синхронізацією
+  const activeTabRef = useRef<AdminTab>(activeTab);
+  const isMktEventExpandedRef = useRef<boolean>(false);
+  const hasUnsavedMktEventChangesRef = useRef<boolean>(false);
 
   // Час очікування приготування / доставки від закладу (глобальний через store)
   const prepWaitTimeMinutes = useCartStore((s) => s.prepWaitTimeMinutes);
@@ -335,7 +349,7 @@ export default function AdminPage() {
       try {
         const raw = localStorage.getItem('max-sushi-guests-db');
         if (raw) localGuests = JSON.parse(raw).length;
-      } catch {}
+      } catch { }
       setCustomerBaseCounts({ registered: 0, guests: localGuests, isLoading: false });
       return;
     }
@@ -875,6 +889,10 @@ export default function AdminPage() {
   // Застосування розпарсених глобальних налаштувань зі службового рядка id = '__settings__'
   const applySyncedStoreSettings = (parsed: any) => {
     if (!parsed || typeof parsed !== 'object') return;
+    const isEditingMarketing = activeTabRef.current === 'marketing';
+    const isEditingEventCombos =
+      isMktEventExpandedRef.current || hasUnsavedMktEventChangesRef.current;
+
     if (typeof parsed.isOrdersPaused === 'boolean') {
       updateSettings({ isOrdersPaused: parsed.isOrdersPaused });
     }
@@ -883,40 +901,46 @@ export default function AdminPage() {
     }
     if (typeof parsed.cityFreeThreshold === 'number') {
       updateSettings({ cityFreeThreshold: parsed.cityFreeThreshold });
-      setMktCityThreshold(parsed.cityFreeThreshold);
+      if (!isEditingMarketing) setMktCityThreshold(parsed.cityFreeThreshold);
     }
     if (typeof parsed.cityStandardFee === 'number') {
       updateSettings({ cityStandardFee: parsed.cityStandardFee });
-      setMktCityFee(parsed.cityStandardFee);
+      if (!isEditingMarketing) setMktCityFee(parsed.cityStandardFee);
     }
     if (typeof parsed.suburb10kmFee === 'number') {
       updateSettings({ suburb10kmFee: parsed.suburb10kmFee });
-      setMktSuburb10kmFee(parsed.suburb10kmFee);
+      if (!isEditingMarketing) setMktSuburb10kmFee(parsed.suburb10kmFee);
     }
     if (typeof parsed.prepWaitTimeMinutes === 'number') {
       setPrepWaitTimeMinutes(parsed.prepWaitTimeMinutes);
     }
     if (parsed.firstOrderPromo) {
       updateSettings({ firstOrderPromo: parsed.firstOrderPromo });
-      setMktFirstOrderEnabled(parsed.firstOrderPromo.enabled ?? true);
-      setMktFirstOrderDiscount(parsed.firstOrderPromo.discountPercent ?? 10);
+      if (!isEditingMarketing) {
+        setMktFirstOrderEnabled(parsed.firstOrderPromo.enabled ?? true);
+        setMktFirstOrderDiscount(parsed.firstOrderPromo.discountPercent ?? 10);
+      }
     }
     if (parsed.birthdayPromo) {
       updateSettings({ birthdayPromo: parsed.birthdayPromo });
-      setMktBirthdayEnabled(parsed.birthdayPromo.enabled ?? true);
-      setMktBirthdayDiscount(parsed.birthdayPromo.discountPercent ?? 10);
+      if (!isEditingMarketing) {
+        setMktBirthdayEnabled(parsed.birthdayPromo.enabled ?? true);
+        setMktBirthdayDiscount(parsed.birthdayPromo.discountPercent ?? 10);
+      }
     }
     if (parsed.eventCombosPromo) {
       updateSettings({ eventCombosPromo: parsed.eventCombosPromo });
-      setMktEventEnabled(Boolean(parsed.eventCombosPromo.enabled));
-      if (parsed.eventCombosPromo.eventName?.pl) {
-        setMktEventNamePl(parsed.eventCombosPromo.eventName.pl);
-      }
-      if (parsed.eventCombosPromo.eventName?.uk) {
-        setMktEventNameUk(parsed.eventCombosPromo.eventName.uk);
-      }
-      if (Array.isArray(parsed.eventCombosPromo.combos) && parsed.eventCombosPromo.combos.length > 0) {
-        setMktEventCombos(parsed.eventCombosPromo.combos);
+      if (!isEditingEventCombos) {
+        setMktEventEnabled(Boolean(parsed.eventCombosPromo.enabled));
+        if (parsed.eventCombosPromo.eventName?.pl) {
+          setMktEventNamePl(parsed.eventCombosPromo.eventName.pl);
+        }
+        if (parsed.eventCombosPromo.eventName?.uk) {
+          setMktEventNameUk(parsed.eventCombosPromo.eventName.uk);
+        }
+        if (Array.isArray(parsed.eventCombosPromo.combos) && parsed.eventCombosPromo.combos.length > 0) {
+          setMktEventCombos(parsed.eventCombosPromo.combos);
+        }
       }
     }
   };
@@ -1126,8 +1150,6 @@ export default function AdminPage() {
         if (loadedRecent.some((o) => o.status === 'pending')) {
           setOrderStatusFilter('pending');
         }
-        // Автоматично синхронізуємо всіх незареєстрованих клієнтів із таблиці orders у таблицю guests
-        syncGuestsFromOrders();
       } else {
         const hasBrandNewPendingOrder = loadedRecent.some(
           (o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id)
@@ -2212,7 +2234,6 @@ export default function AdminPage() {
     if (session) {
       loadMenu();
       loadOrders(true, { syncSettings: true });
-      loadCustomerBaseCounts();
 
       const channel = supabase
         .channel('admin_orders_channel')
@@ -2229,7 +2250,7 @@ export default function AdminPage() {
                 try {
                   applySyncedStoreSettings(JSON.parse(rawComment));
                   return;
-                } catch {}
+                } catch { }
               }
               syncAdminStoreSettings();
               return;
@@ -2278,12 +2299,108 @@ export default function AdminPage() {
     }
   }, [session]);
 
+  // Ліниве завантаження бази клієнтів/гостей лише при відкритті вкладки "Статистика"
   useEffect(() => {
     if (session && activeTab === 'stats') {
-      loadCustomerBaseCounts();
+      if (!hasSyncedGuestsRef.current) {
+        hasSyncedGuestsRef.current = true;
+        syncGuestsFromOrders().finally(() => {
+          loadCustomerBaseCounts();
+        });
+      } else {
+        loadCustomerBaseCounts();
+      }
+    }
+  }, [session, activeTab]);
+
+  // Ліниве підвантаження історії замовлень лише для обраного періоду на вкладці "Статистика"
+  useEffect(() => {
+    if (session && activeTab === 'stats') {
       loadOrdersForStatsPeriod(statsPeriod);
     }
   }, [session, activeTab, statsPeriod]);
+
+  // Синхронізуємо прапорець активного редагування та виконуємо відкладене оновлення після закриття форм
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    isMktEventExpandedRef.current = isMktEventExpanded;
+    const isBusy =
+      isModalOpen ||
+      isAddCategoryModalOpen ||
+      isReceiptModalOpen ||
+      isSavingProduct ||
+      isBackupBusy ||
+      isMktEventExpanded ||
+      hasUnsavedMktEventChangesRef.current;
+    isEditingBusyRef.current = isBusy;
+
+    if (!isBusy && pendingVersionReloadRef.current && typeof window !== 'undefined') {
+      pendingVersionReloadRef.current = false;
+      window.location.reload();
+    }
+  }, [
+    activeTab,
+    isModalOpen,
+    isAddCategoryModalOpen,
+    isReceiptModalOpen,
+    isSavingProduct,
+    isBackupBusy,
+    isMktEventExpanded,
+  ]);
+
+  // Перевірка версії збірки (/api/version) раз на 7 хв для автооновлення «вічних вкладок» після деплою
+  useEffect(() => {
+    if (!session || typeof window === 'undefined') return;
+    if (process.env.NODE_ENV === 'development') return;
+
+    const isInputFocused = () => {
+      const tag = document.activeElement?.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    };
+
+    const checkAppVersion = async () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastVersionCheckAtRef.current < VERSION_CHECK_MIN_GAP_MS) return;
+      lastVersionCheckAtRef.current = now;
+
+      try {
+        const res = await fetch('/api/version', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const serverVersion = typeof data?.version === 'string' ? data.version.trim() : '';
+        if (!serverVersion) return;
+
+        if (!initialBuildVersionRef.current) {
+          initialBuildVersionRef.current = serverVersion;
+          return;
+        }
+
+        if (serverVersion !== initialBuildVersionRef.current) {
+          if (isEditingBusyRef.current || isInputFocused()) {
+            pendingVersionReloadRef.current = true;
+          } else {
+            window.location.reload();
+          }
+        }
+      } catch {
+        // Ігноруємо тимчасові мережеві помилки при перевірці версії
+      }
+    };
+
+    const interval = setInterval(checkAppVersion, VERSION_CHECK_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        checkAppVersion();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [session]);
 
   // Обробник входу із захистом від перебору пароля (brute-force) та перевіркою прав
   const handleLogin = async (e: React.FormEvent) => {
@@ -3057,11 +3174,11 @@ export default function AdminPage() {
 
               {/* Бейдж знижки на 1-ше замовлення */}
               {(order as any).birthdayDiscount ? (
-              <span className="text-rose-400 font-bold">
-                ДР: -{formatPrice((order as any).birthdayDiscount)}
-              </span>
-            ) : null}
-            {(order.firstOrderDiscount || order.first_order_discount) ? (
+                <span className="text-rose-400 font-bold">
+                  ДР: -{formatPrice((order as any).birthdayDiscount)}
+                </span>
+              ) : null}
+              {(order.firstOrderDiscount || order.first_order_discount) ? (
                 <span
                   style={{
                     clipPath: 'polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px)',
@@ -6144,398 +6261,412 @@ export default function AdminPage() {
               {isMktEventExpanded && (
                 <>
                   {/* Єдине універсальне поле назви події */}
-              <div className="p-3.5 sm:p-4 bg-[#141420] border border-white/8 rounded-xl">
-                <label className="text-xs font-bold text-zinc-300 block mb-1.5">
-                  Назва події
-                </label>
-                <input
-                  type="text"
-                  value={mktEventNamePl}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setMktEventNamePl(val);
-                    setMktEventNameUk(val);
-                  }}
-                  placeholder="Наприклад: BLACK FRIDAY"
-                  className="w-full sm:max-w-md bg-[#1b1b2a] border border-white/15 focus:border-[#e50914] rounded-lg px-3.5 py-2 text-sm text-white font-black uppercase tracking-wider focus:outline-none"
-                />
-              </div>
+                  <div className="p-3.5 sm:p-4 bg-[#141420] border border-white/8 rounded-xl">
+                    <label className="text-xs font-bold text-zinc-300 block mb-1.5">
+                      Назва події
+                    </label>
+                    <input
+                      type="text"
+                      value={mktEventNamePl}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        hasUnsavedMktEventChangesRef.current = true;
+                        setMktEventNamePl(val);
+                        setMktEventNameUk(val);
+                      }}
+                      placeholder="Наприклад: BLACK FRIDAY"
+                      className="w-full sm:max-w-md bg-[#1b1b2a] border border-white/15 focus:border-[#e50914] rounded-lg px-3.5 py-2 text-sm text-white font-black uppercase tracking-wider focus:outline-none"
+                    />
+                  </div>
 
-              {/* Список комбо-наборів (шаблон: 1 позиція + 1 позиція ... до 5 позицій) */}
-              <div className="space-y-4">
-                {mktEventCombos.map((combo, comboIdx) => {
-                  const slots = combo.slots || [];
-                  const allCurrentSlotsFilled = slots.every(
-                    (s) => Array.isArray(s.productIds) && Boolean(s.productIds[0])
-                  );
-                  const canAddMoreSlots = slots.length < 5 && allCurrentSlotsFilled;
+                  {/* Список комбо-наборів (шаблон: 1 позиція + 1 позиція ... до 5 позицій) */}
+                  <div className="space-y-4">
+                    {mktEventCombos.map((combo, comboIdx) => {
+                      const slots = combo.slots || [];
+                      const allCurrentSlotsFilled = slots.every(
+                        (s) => Array.isArray(s.productIds) && Boolean(s.productIds[0])
+                      );
+                      const canAddMoreSlots = slots.length < 5 && allCurrentSlotsFilled;
 
-                  // Розрахунок вартості набору для прев'ю в адмінці
-                  const baseSum = slots.reduce((acc, s) => {
-                    const firstProdId = s.productIds?.[0];
-                    if (!firstProdId) return acc;
-                    const found = products.find((p) => p.id === firstProdId);
-                    return acc + (found?.price || 0);
-                  }, 0);
-                  const disc = Math.max(1, Math.min(90, Number(combo.discountPercent) || 10));
-                  const finalSum = Math.round(baseSum * (1 - disc / 100));
-                  const savedSum = Math.max(0, baseSum - finalSum);
+                      // Розрахунок вартості набору для прев'ю в адмінці
+                      const baseSum = slots.reduce((acc, s) => {
+                        const firstProdId = s.productIds?.[0];
+                        if (!firstProdId) return acc;
+                        const found = products.find((p) => p.id === firstProdId);
+                        return acc + (found?.price || 0);
+                      }, 0);
+                      const disc = Math.max(1, Math.min(90, Number(combo.discountPercent) || 10));
+                      const finalSum = Math.round(baseSum * (1 - disc / 100));
+                      const savedSum = Math.max(0, baseSum - finalSum);
 
-                  return (
-                    <div
-                      key={combo.id}
-                      className="p-3.5 sm:p-4 bg-[#141420] border border-white/10 hover:border-[#e50914]/40 rounded-2xl space-y-3.5 transition-all"
-                    >
-                      {/* Верхній рядок набору: Номер + Кнопки порядку + Інпут % знижки + Прев'ю ціни + Видалити набір */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
-                        <div className="flex items-center gap-2.5 flex-wrap">
-                          {/* Кнопки зміни послідовності (Вгору / Вниз) */}
-                          {mktEventCombos.length > 1 && (
-                            <div className="flex items-center gap-1 bg-[#0d0d15] p-1 rounded-lg border border-white/10">
+                      return (
+                        <div
+                          key={combo.id}
+                          className="p-3.5 sm:p-4 bg-[#141420] border border-white/10 hover:border-[#e50914]/40 rounded-2xl space-y-3.5 transition-all"
+                        >
+                          {/* Верхній рядок набору: Номер + Кнопки порядку + Інпут % знижки + Прев'ю ціни + Видалити набір */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              {/* Кнопки зміни послідовності (Вгору / Вниз) */}
+                              {mktEventCombos.length > 1 && (
+                                <div className="flex items-center gap-1 bg-[#0d0d15] p-1 rounded-lg border border-white/10">
+                                  <button
+                                    type="button"
+                                    disabled={comboIdx === 0}
+                                    onClick={() => {
+                                      if (comboIdx === 0) return;
+                                      hasUnsavedMktEventChangesRef.current = true;
+                                      setMktEventCombos((prev) => {
+                                        const next = [...prev];
+                                        const temp = next[comboIdx - 1];
+                                        next[comboIdx - 1] = next[comboIdx];
+                                        next[comboIdx] = temp;
+                                        return next;
+                                      });
+                                    }}
+                                    title="Перемістити набір вище"
+                                    className="w-6 h-6 rounded bg-white/5 hover:bg-white/15 disabled:opacity-25 disabled:pointer-events-none text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                  >
+                                    <ChevronDown className="w-3.5 h-3.5 rotate-180" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={comboIdx === mktEventCombos.length - 1}
+                                    onClick={() => {
+                                      if (comboIdx >= mktEventCombos.length - 1) return;
+                                      hasUnsavedMktEventChangesRef.current = true;
+                                      setMktEventCombos((prev) => {
+                                        const next = [...prev];
+                                        const temp = next[comboIdx + 1];
+                                        next[comboIdx + 1] = next[comboIdx];
+                                        next[comboIdx] = temp;
+                                        return next;
+                                      });
+                                    }}
+                                    title="Перемістити набір нижче"
+                                    className="w-6 h-6 rounded bg-white/5 hover:bg-white/15 disabled:opacity-25 disabled:pointer-events-none text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                  >
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+
+                              <span className="px-2.5 py-1 rounded-lg bg-[#e50914] text-white text-xs font-black uppercase tracking-wider shadow-sm shadow-[#e50914]/40">
+                                Набір #{comboIdx + 1}
+                              </span>
+                              <span className="text-xs font-bold text-zinc-300">
+                                Формат: <strong className="text-white">{slots.map(() => '1').join(' + ')}</strong> ({slots.length} поз.)
+                              </span>
+                              {baseSum > 0 && (
+                                <div className="flex items-center gap-1.5 text-xs bg-[#0d0d15] px-2.5 py-1 rounded-lg border border-white/10">
+                                  <span className="text-zinc-400 line-through">{baseSum} zł</span>
+                                  <span className="text-zinc-500">➔</span>
+                                  <span className="text-emerald-400 font-black">{finalSum} zł</span>
+                                  <span className="text-[11px] text-amber-400 font-bold">(-{savedSum} zł)</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              {/* Інпут відсотка знижки */}
+                              <div className="flex items-center gap-1.5 bg-[#0d0d15] px-2.5 py-1.5 rounded-xl border border-white/10">
+                                <span className="text-xs font-bold text-zinc-300">Знижка:</span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="90"
+                                  step="1"
+                                  value={combo.discountPercent}
+                                  onChange={(e) => {
+                                    const val = Math.max(1, Math.min(90, Number(e.target.value) || 0));
+                                    hasUnsavedMktEventChangesRef.current = true;
+                                    setMktEventCombos((prev) =>
+                                      prev.map((c) => (c.id === combo.id ? { ...c, discountPercent: val } : c))
+                                    );
+                                  }}
+                                  className="w-14 bg-[#1b1b2a] border border-[#e50914]/50 focus:border-[#e50914] rounded-lg px-2 py-1 text-center text-xs sm:text-sm text-white font-black focus:outline-none"
+                                />
+                                <span className="text-xs font-black text-[#ff4d58]">%</span>
+                              </div>
+
+                              {/* Кнопка видалення комбо-набору */}
                               <button
                                 type="button"
-                                disabled={comboIdx === 0}
                                 onClick={() => {
-                                  if (comboIdx === 0) return;
-                                  setMktEventCombos((prev) => {
-                                    const next = [...prev];
-                                    const temp = next[comboIdx - 1];
-                                    next[comboIdx - 1] = next[comboIdx];
-                                    next[comboIdx] = temp;
-                                    return next;
-                                  });
+                                  if (mktEventCombos.length <= 1) {
+                                    showToast('Має залишитися хоча б 1 набір у події');
+                                    return;
+                                  }
+                                  hasUnsavedMktEventChangesRef.current = true;
+                                  setMktEventCombos((prev) => prev.filter((c) => c.id !== combo.id));
                                 }}
-                                title="Перемістити набір вище"
-                                className="w-6 h-6 rounded bg-white/5 hover:bg-white/15 disabled:opacity-25 disabled:pointer-events-none text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                title="Видалити цей набір"
+                                className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 transition-colors cursor-pointer"
                               >
-                                <ChevronDown className="w-3.5 h-3.5 rotate-180" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={comboIdx === mktEventCombos.length - 1}
-                                onClick={() => {
-                                  if (comboIdx >= mktEventCombos.length - 1) return;
-                                  setMktEventCombos((prev) => {
-                                    const next = [...prev];
-                                    const temp = next[comboIdx + 1];
-                                    next[comboIdx + 1] = next[comboIdx];
-                                    next[comboIdx] = temp;
-                                    return next;
-                                  });
-                                }}
-                                title="Перемістити набір нижче"
-                                className="w-6 h-6 rounded bg-white/5 hover:bg-white/15 disabled:opacity-25 disabled:pointer-events-none text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-                              >
-                                <ChevronDown className="w-3.5 h-3.5" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
-                          )}
-
-                          <span className="px-2.5 py-1 rounded-lg bg-[#e50914] text-white text-xs font-black uppercase tracking-wider shadow-sm shadow-[#e50914]/40">
-                            Набір #{comboIdx + 1}
-                          </span>
-                          <span className="text-xs font-bold text-zinc-300">
-                            Формат: <strong className="text-white">{slots.map(() => '1').join(' + ')}</strong> ({slots.length} поз.)
-                          </span>
-                          {baseSum > 0 && (
-                            <div className="flex items-center gap-1.5 text-xs bg-[#0d0d15] px-2.5 py-1 rounded-lg border border-white/10">
-                              <span className="text-zinc-400 line-through">{baseSum} zł</span>
-                              <span className="text-zinc-500">➔</span>
-                              <span className="text-emerald-400 font-black">{finalSum} zł</span>
-                              <span className="text-[11px] text-amber-400 font-bold">(-{savedSum} zł)</span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2.5 flex-wrap">
-                          {/* Інпут відсотка знижки */}
-                          <div className="flex items-center gap-1.5 bg-[#0d0d15] px-2.5 py-1.5 rounded-xl border border-white/10">
-                            <span className="text-xs font-bold text-zinc-300">Знижка:</span>
-                            <input
-                              type="number"
-                              min="1"
-                              max="90"
-                              step="1"
-                              value={combo.discountPercent}
-                              onChange={(e) => {
-                                const val = Math.max(1, Math.min(90, Number(e.target.value) || 0));
-                                setMktEventCombos((prev) =>
-                                  prev.map((c) => (c.id === combo.id ? { ...c, discountPercent: val } : c))
-                                );
-                              }}
-                              className="w-14 bg-[#1b1b2a] border border-[#e50914]/50 focus:border-[#e50914] rounded-lg px-2 py-1 text-center text-xs sm:text-sm text-white font-black focus:outline-none"
-                            />
-                            <span className="text-xs font-black text-[#ff4d58]">%</span>
                           </div>
 
-                          {/* Кнопка видалення комбо-набору */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (mktEventCombos.length <= 1) {
-                                showToast('Має залишитися хоча б 1 набір у події');
-                                return;
-                              }
-                              setMktEventCombos((prev) => prev.filter((c) => c.id !== combo.id));
-                            }}
-                            title="Видалити цей набір"
-                            className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
+                          {/* Ячейки вибору страв: 1 позиція + 1 позиція (+ ще до 5 позицій) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 items-stretch">
+                            {slots.map((slot, slotIdx) => {
+                              const prodId = slot.productIds?.[0] || '';
+                              const selectedProd = prodId ? products.find((p) => p.id === prodId) : undefined;
 
-                      {/* Ячейки вибору страв: 1 позиція + 1 позиція (+ ще до 5 позицій) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 items-stretch">
-                        {slots.map((slot, slotIdx) => {
-                          const prodId = slot.productIds?.[0] || '';
-                          const selectedProd = prodId ? products.find((p) => p.id === prodId) : undefined;
+                              return (
+                                <div
+                                  key={slotIdx}
+                                  className={cn(
+                                    'p-3 rounded-xl border flex flex-col justify-between gap-2.5 relative transition-all',
+                                    selectedProd
+                                      ? 'bg-[#0f0f18] border-white/10'
+                                      : 'bg-[#171219] border-dashed border-[#e50914]/50'
+                                  )}
+                                >
+                                  <div className="space-y-2.5">
+                                    {/* Шапка ячейки */}
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="w-5 h-5 rounded-md bg-[#e50914]/20 border border-[#e50914]/50 text-[#ff4d58] text-[11px] font-black flex items-center justify-center">
+                                          {slotIdx + 1}
+                                        </span>
+                                        <span className="text-xs font-extrabold text-white">
+                                          Позиція #{slotIdx + 1}
+                                        </span>
+                                      </div>
 
-                          return (
-                            <div
-                              key={slotIdx}
-                              className={cn(
-                                'p-3 rounded-xl border flex flex-col justify-between gap-2.5 relative transition-all',
-                                selectedProd
-                                  ? 'bg-[#0f0f18] border-white/10'
-                                  : 'bg-[#171219] border-dashed border-[#e50914]/50'
-                              )}
-                            >
-                              <div className="space-y-2.5">
-                                {/* Шапка ячейки */}
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="w-5 h-5 rounded-md bg-[#e50914]/20 border border-[#e50914]/50 text-[#ff4d58] text-[11px] font-black flex items-center justify-center">
-                                      {slotIdx + 1}
-                                    </span>
-                                    <span className="text-xs font-extrabold text-white">
-                                      Позиція #{slotIdx + 1}
-                                    </span>
+                                      {/* Видалення додаткової ячейки (доступно якщо ячейок > 2) */}
+                                      {slots.length > 2 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            hasUnsavedMktEventChangesRef.current = true;
+                                            setMktEventCombos((prev) =>
+                                              prev.map((c) =>
+                                                c.id === combo.id
+                                                  ? { ...c, slots: c.slots.filter((_, idx) => idx !== slotIdx) }
+                                                  : c
+                                              )
+                                            );
+                                          }}
+                                          title="Прибрати цю ячейку з набору"
+                                          className="text-zinc-500 hover:text-red-400 p-0.5 cursor-pointer transition-colors"
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {/* Вміст ячейки: Обрана страва АБО селектор вибору нової страви */}
+                                    {selectedProd ? (
+                                      <div className="space-y-2 bg-[#161624] p-2.5 rounded-lg border border-white/10">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          {selectedProd.image ? (
+                                            <img
+                                              src={selectedProd.image}
+                                              alt={selectedProd.name.uk || selectedProd.name.pl}
+                                              className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/10"
+                                            />
+                                          ) : (
+                                            <div className="w-10 h-10 rounded-lg bg-black/40 flex items-center justify-center text-sm shrink-0">
+                                              🍣
+                                            </div>
+                                          )}
+                                          <div className="min-w-0 flex-1">
+                                            <p className="text-xs font-bold text-white truncate">
+                                              {selectedProd.name.uk || selectedProd.name.pl}
+                                            </p>
+                                            <div className="flex items-center gap-1.5 mt-0.5">
+                                              {selectedProd.sku && (
+                                                <span className="text-[10px] font-bold text-zinc-400">
+                                                  #{selectedProd.sku}
+                                                </span>
+                                              )}
+                                              <span className="text-xs font-black text-amber-400">
+                                                {selectedProd.price} zł
+                                              </span>
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        {/* Селект для швидкої заміни позиції */}
+                                        <select
+                                          value={prodId}
+                                          onChange={(e) => {
+                                            const newId = e.target.value;
+                                            hasUnsavedMktEventChangesRef.current = true;
+                                            setMktEventCombos((prev) =>
+                                              prev.map((c) => {
+                                                if (c.id !== combo.id) return c;
+                                                const nextSlots = c.slots.map((s, sIdx) =>
+                                                  sIdx === slotIdx ? { productIds: newId ? [newId] : [] } : s
+                                                );
+                                                return { ...c, slots: nextSlots };
+                                              })
+                                            );
+                                          }}
+                                          className="w-full bg-[#0f0f18] border border-white/10 focus:border-[#e50914] rounded-md px-2 py-1.5 text-[11px] text-white focus:outline-none cursor-pointer"
+                                        >
+                                          {products.map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                              {p.name.uk || p.name.pl} (#{p.sku || '—'}) — {p.price} zł
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-2 bg-[#161624] p-2.5 rounded-lg border border-[#e50914]/30">
+                                        <p className="text-[11px] font-bold text-[#ff4d58]">
+                                          Оберіть страву з меню:
+                                        </p>
+                                        <select
+                                          value=""
+                                          onChange={(e) => {
+                                            const newId = e.target.value;
+                                            if (!newId) return;
+                                            hasUnsavedMktEventChangesRef.current = true;
+                                            setMktEventCombos((prev) =>
+                                              prev.map((c) => {
+                                                if (c.id !== combo.id) return c;
+                                                const nextSlots = c.slots.map((s, sIdx) =>
+                                                  sIdx === slotIdx ? { productIds: [newId] } : s
+                                                );
+                                                return { ...c, slots: nextSlots };
+                                              })
+                                            );
+                                          }}
+                                          className="w-full bg-[#0f0f18] border border-[#e50914]/50 focus:border-[#e50914] rounded-md px-2 py-2 text-xs text-white focus:outline-none cursor-pointer"
+                                        >
+                                          <option value="">-- Оберіть позицію з меню --</option>
+                                          {products.map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                              {p.name.uk || p.name.pl} (#{p.sku || '—'}) — {p.price} zł
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
                                   </div>
 
-                                  {/* Видалення додаткової ячейки (доступно якщо ячейок > 2) */}
-                                  {slots.length > 2 && (
+                                  {/* Кнопка видалення позиції з ячейки, щоб обрати нову (або прибрати додаткову ячейку) */}
+                                  {selectedProd && (
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        hasUnsavedMktEventChangesRef.current = true;
                                         setMktEventCombos((prev) =>
-                                          prev.map((c) =>
-                                            c.id === combo.id
-                                              ? { ...c, slots: c.slots.filter((_, idx) => idx !== slotIdx) }
-                                              : c
-                                          )
+                                          prev.map((c) => {
+                                            if (c.id !== combo.id) return c;
+                                            const nextSlots = c.slots.map((s, sIdx) =>
+                                              sIdx === slotIdx ? { productIds: [] } : s
+                                            );
+                                            return { ...c, slots: nextSlots };
+                                          })
                                         );
                                       }}
-                                      title="Прибрати цю ячейку з набору"
-                                      className="text-zinc-500 hover:text-red-400 p-0.5 cursor-pointer transition-colors"
+                                      className="w-full py-1.5 px-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-[11px] font-bold text-red-300 hover:text-red-200 transition-all cursor-pointer flex items-center justify-center gap-1.5"
                                     >
-                                      <X className="w-3.5 h-3.5" />
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Видалити позицію</span>
                                     </button>
                                   )}
                                 </div>
-
-                                {/* Вміст ячейки: Обрана страва АБО селектор вибору нової страви */}
-                                {selectedProd ? (
-                                  <div className="space-y-2 bg-[#161624] p-2.5 rounded-lg border border-white/10">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      {selectedProd.image ? (
-                                        <img
-                                          src={selectedProd.image}
-                                          alt={selectedProd.name.uk || selectedProd.name.pl}
-                                          className="w-10 h-10 rounded-lg object-cover shrink-0 border border-white/10"
-                                        />
-                                      ) : (
-                                        <div className="w-10 h-10 rounded-lg bg-black/40 flex items-center justify-center text-sm shrink-0">
-                                          🍣
-                                        </div>
-                                      )}
-                                      <div className="min-w-0 flex-1">
-                                        <p className="text-xs font-bold text-white truncate">
-                                          {selectedProd.name.uk || selectedProd.name.pl}
-                                        </p>
-                                        <div className="flex items-center gap-1.5 mt-0.5">
-                                          {selectedProd.sku && (
-                                            <span className="text-[10px] font-bold text-zinc-400">
-                                              #{selectedProd.sku}
-                                            </span>
-                                          )}
-                                          <span className="text-xs font-black text-amber-400">
-                                            {selectedProd.price} zł
-                                          </span>
-                                        </div>
-                                      </div>
-                                    </div>
-
-                                    {/* Селект для швидкої заміни позиції */}
-                                    <select
-                                      value={prodId}
-                                      onChange={(e) => {
-                                        const newId = e.target.value;
-                                        setMktEventCombos((prev) =>
-                                          prev.map((c) => {
-                                            if (c.id !== combo.id) return c;
-                                            const nextSlots = c.slots.map((s, sIdx) =>
-                                              sIdx === slotIdx ? { productIds: newId ? [newId] : [] } : s
-                                            );
-                                            return { ...c, slots: nextSlots };
-                                          })
-                                        );
-                                      }}
-                                      className="w-full bg-[#0f0f18] border border-white/10 focus:border-[#e50914] rounded-md px-2 py-1.5 text-[11px] text-white focus:outline-none cursor-pointer"
-                                    >
-                                      {products.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.name.uk || p.name.pl} (#{p.sku || '—'}) — {p.price} zł
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                ) : (
-                                  <div className="space-y-2 bg-[#161624] p-2.5 rounded-lg border border-[#e50914]/30">
-                                    <p className="text-[11px] font-bold text-[#ff4d58]">
-                                      Оберіть страву з меню:
-                                    </p>
-                                    <select
-                                      value=""
-                                      onChange={(e) => {
-                                        const newId = e.target.value;
-                                        if (!newId) return;
-                                        setMktEventCombos((prev) =>
-                                          prev.map((c) => {
-                                            if (c.id !== combo.id) return c;
-                                            const nextSlots = c.slots.map((s, sIdx) =>
-                                              sIdx === slotIdx ? { productIds: [newId] } : s
-                                            );
-                                            return { ...c, slots: nextSlots };
-                                          })
-                                        );
-                                      }}
-                                      className="w-full bg-[#0f0f18] border border-[#e50914]/50 focus:border-[#e50914] rounded-md px-2 py-2 text-xs text-white focus:outline-none cursor-pointer"
-                                    >
-                                      <option value="">-- Оберіть позицію з меню --</option>
-                                      {products.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                          {p.name.uk || p.name.pl} (#{p.sku || '—'}) — {p.price} zł
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Кнопка видалення позиції з ячейки, щоб обрати нову (або прибрати додаткову ячейку) */}
-                              {selectedProd && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMktEventCombos((prev) =>
-                                      prev.map((c) => {
-                                        if (c.id !== combo.id) return c;
-                                        const nextSlots = c.slots.map((s, sIdx) =>
-                                          sIdx === slotIdx ? { productIds: [] } : s
-                                        );
-                                        return { ...c, slots: nextSlots };
-                                      })
-                                    );
-                                  }}
-                                  className="w-full py-1.5 px-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-[11px] font-bold text-red-300 hover:text-red-200 transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Видалити позицію</span>
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-
-                        {/* Кнопка-віконце "+ Додати ще 1 позицію (до 5)", коли попередні ячейки заповнені */}
-                        {canAddMoreSlots && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMktEventCombos((prev) =>
-                                prev.map((c) =>
-                                  c.id === combo.id
-                                    ? { ...c, slots: [...c.slots, { productIds: [] }] }
-                                    : c
-                                )
                               );
-                            }}
-                            className="p-4 rounded-xl border-2 border-dashed border-white/15 hover:border-[#e50914] bg-[#0f0f18]/50 hover:bg-[#e50914]/10 transition-all cursor-pointer flex flex-col items-center justify-center gap-2 min-h-[140px] group"
-                          >
-                            <div className="w-9 h-9 rounded-full bg-[#e50914]/20 border border-[#e50914]/40 group-hover:bg-[#e50914] text-[#ff4d58] group-hover:text-white flex items-center justify-center transition-colors">
-                              <Plus className="w-5 h-5" />
-                            </div>
-                            <span className="text-xs font-black text-zinc-300 group-hover:text-white uppercase tracking-wider text-center">
-                              + Додати позицію #{slots.length + 1}
-                            </span>
-                            <span className="text-[10px] text-zinc-500 text-center">
-                              (до 5 позицій у наборі)
-                            </span>
-                          </button>
-                        )}
-                      </div>
+                            })}
+
+                            {/* Кнопка-віконце "+ Додати ще 1 позицію (до 5)", коли попередні ячейки заповнені */}
+                            {canAddMoreSlots && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  hasUnsavedMktEventChangesRef.current = true;
+                                  setMktEventCombos((prev) =>
+                                    prev.map((c) =>
+                                      c.id === combo.id
+                                        ? { ...c, slots: [...c.slots, { productIds: [] }] }
+                                        : c
+                                    )
+                                  );
+                                }}
+                                className="p-4 rounded-xl border-2 border-dashed border-white/15 hover:border-[#e50914] bg-[#0f0f18]/50 hover:bg-[#e50914]/10 transition-all cursor-pointer flex flex-col items-center justify-center gap-2 min-h-[140px] group"
+                              >
+                                <div className="w-9 h-9 rounded-full bg-[#e50914]/20 border border-[#e50914]/40 group-hover:bg-[#e50914] text-[#ff4d58] group-hover:text-white flex items-center justify-center transition-colors">
+                                  <Plus className="w-5 h-5" />
+                                </div>
+                                <span className="text-xs font-black text-zinc-300 group-hover:text-white uppercase tracking-wider text-center">
+                                  + Додати позицію #{slots.length + 1}
+                                </span>
+                                <span className="text-[10px] text-zinc-500 text-center">
+                                  (до 5 позицій у наборі)
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Нижня панель дій конструктора: Додати новий комбо-набір + Зберегти */}
+                  <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newCombo: PromoComboItem = {
+                            id: `combo-${Date.now()}`,
+                            slots: [
+                              { productIds: [] },
+                              { productIds: [] },
+                            ],
+                            discountPercent: 15,
+                          };
+                          hasUnsavedMktEventChangesRef.current = true;
+                          setMktEventCombos((prev) => [...prev, newCombo]);
+                        }}
+                        style={{
+                          clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                        }}
+                        className="px-4 py-2.5 bg-[#1b1b2a] hover:bg-[#252538] border border-white/15 hover:border-[#e50914] text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Plus className="w-4 h-4 text-[#e50914]" />
+                        <span>Додати новий набір (1 + 1)</span>
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
 
-              {/* Нижня панель дій конструктора: Додати новий комбо-набір + Зберегти */}
-              <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newCombo: PromoComboItem = {
-                        id: `combo-${Date.now()}`,
-                        slots: [
-                          { productIds: [] },
-                          { productIds: [] },
-                        ],
-                        discountPercent: 15,
-                      };
-                      setMktEventCombos((prev) => [...prev, newCombo]);
-                    }}
-                    style={{
-                      clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
-                    }}
-                    className="px-4 py-2.5 bg-[#1b1b2a] hover:bg-[#252538] border border-white/15 hover:border-[#e50914] text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4 text-[#e50914]" />
-                    <span>Додати новий набір (1 + 1)</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const universalName = mktEventNamePl.trim() || 'BLACK FRIDAY';
-                    const payload: EventCombosPromo = {
-                      enabled: mktEventEnabled,
-                      eventName: {
-                        pl: universalName,
-                        uk: universalName,
-                      },
-                      combos: mktEventCombos,
-                    };
-                    updateSettings({ eventCombosPromo: payload });
-                    const ok = await saveStoreSettings({ eventCombosPromo: payload });
-                    showToast(
-                      ok
-                        ? `Акційні набори "${universalName}" успішно збережено!`
-                        : 'Збережено локально'
-                    );
-                  }}
-                  style={{
-                    clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
-                  }}
-                  className="w-full sm:w-auto px-6 py-2.5 bg-[#e50914] hover:bg-[#f4222d] text-white font-black text-xs sm:text-sm uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-[#e50914]/35 active:scale-98 flex items-center justify-center gap-2"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Зберегти акційні набори</span>
-                </button>
-              </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const universalName = mktEventNamePl.trim() || 'BLACK FRIDAY';
+                        const payload: EventCombosPromo = {
+                          enabled: mktEventEnabled,
+                          eventName: {
+                            pl: universalName,
+                            uk: universalName,
+                          },
+                          combos: mktEventCombos,
+                        };
+                        updateSettings({ eventCombosPromo: payload });
+                        const ok = await saveStoreSettings({ eventCombosPromo: payload });
+                        if (ok) {
+                          hasUnsavedMktEventChangesRef.current = false;
+                        }
+                        showToast(
+                          ok
+                            ? `Акційні набори "${universalName}" успішно збережено!`
+                            : 'Збережено локально'
+                        );
+                      }}
+                      style={{
+                        clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                      }}
+                      className="w-full sm:w-auto px-6 py-2.5 bg-[#e50914] hover:bg-[#f4222d] text-white font-black text-xs sm:text-sm uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-[#e50914]/35 active:scale-98 flex items-center justify-center gap-2"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>Зберегти акційні набори</span>
+                    </button>
+                  </div>
                 </>
               )}
             </div>

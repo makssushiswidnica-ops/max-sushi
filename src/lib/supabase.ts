@@ -281,6 +281,13 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
       .select('id');
 
     if (!updateError && updateData && updateData.length > 0) {
+      if (typeof window !== 'undefined') {
+        fetch('/api/menu/revalidate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'settings' }),
+        }).catch(() => {});
+      }
       return true;
     }
 
@@ -297,6 +304,13 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
       subtotal: 0,
       items: [],
     });
+    if (!error && typeof window !== 'undefined') {
+      fetch('/api/menu/revalidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'settings' }),
+      }).catch(() => {});
+    }
     return !error;
   } catch (e) {
     console.warn('Failed to save store settings:', e);
