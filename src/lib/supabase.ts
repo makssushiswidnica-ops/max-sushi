@@ -68,11 +68,39 @@ export async function notifyTelegramOrder(
 }
 
 /**
- * Зберігає оформлене замовлення в базу даних Supabase або в локальну історію
+ * Зберігає оформлене замовлення через захищений серверний API (/api/orders/create)
+ * із резервним fallback та локальною історією
  */
 export async function createOrder(order: Order): Promise<{ success: boolean; orderId: string; error?: string }> {
   try {
-    if (isSupabaseConfigured) {
+    let savedToServer = false;
+    let resolvedOrderId = order.id;
+
+    if (typeof window !== 'undefined' && isSupabaseConfigured) {
+      try {
+        const res = await fetch('/api/orders/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order }),
+        });
+
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.success) {
+            savedToServer = true;
+            resolvedOrderId = data.orderId || order.id;
+          }
+        } else if (res.status !== 503) {
+          const errData = await res.json().catch(() => ({}));
+          console.warn('Server order creation notice:', errData?.error || res.status);
+        }
+      } catch (e) {
+        console.warn('Server /api/orders/create network notice:', e);
+      }
+    }
+
+    // Резервний прямий запис (працює лише якщо серверний ключ ще не налаштований, напр. локально)
+    if (!savedToServer && isSupabaseConfigured) {
       const { data, error } = await supabase
         .from('orders')
         .insert([
@@ -98,7 +126,7 @@ export async function createOrder(order: Order): Promise<{ success: boolean; ord
             accepted_at: (order as any).accepted_at || (order as any).acceptedAt,
           },
         ])
-        .select()
+        .select('id')
         .single();
 
       if (error) {
@@ -132,18 +160,18 @@ export async function createOrder(order: Order): Promise<{ success: boolean; ord
               created_at: order.createdAt,
             },
           ])
-          .select()
+          .select('id')
           .single();
 
         if (fallbackError) {
           console.warn('Supabase fallback insert error:', fallbackError.message);
         } else if (fallbackData) {
-          notifyTelegramOrder(order);
-          return { success: true, orderId: fallbackData.id };
+          savedToServer = true;
+          resolvedOrderId = fallbackData.id;
         }
       } else if (data) {
-        notifyTelegramOrder(order);
-        return { success: true, orderId: data.id };
+        savedToServer = true;
+        resolvedOrderId = data.id;
       }
     }
 
@@ -156,7 +184,7 @@ export async function createOrder(order: Order): Promise<{ success: boolean; ord
     }
 
     notifyTelegramOrder(order);
-    return { success: true, orderId: order.id };
+    return { success: true, orderId: resolvedOrderId };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown order error';
     console.error('Error creating order:', message);
@@ -280,14 +308,25 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
       .eq('id', '__settings__')
       .select('id');
 
-    if (!updateError && updateData && updateData.length > 0) {
-      if (typeof window !== 'undefined') {
-        fetch('/api/menu/revalidate', {
+    const triggerSettingsRevalidate = async () => {
+      if (typeof window === 'undefined') return;
+      try {
+        const { data: sessData } = await supabase.auth.getSession();
+        const token = sessData?.session?.access_token;
+        if (!token) return;
+        await fetch('/api/menu/revalidate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
           body: JSON.stringify({ scope: 'settings' }),
-        }).catch(() => {});
-      }
+        });
+      } catch {}
+    };
+
+    if (!updateError && updateData && updateData.length > 0) {
+      triggerSettingsRevalidate();
       return true;
     }
 
@@ -304,12 +343,8 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
       subtotal: 0,
       items: [],
     });
-    if (!error && typeof window !== 'undefined') {
-      fetch('/api/menu/revalidate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: 'settings' }),
-      }).catch(() => {});
+    if (!error) {
+      triggerSettingsRevalidate();
     }
     return !error;
   } catch (e) {

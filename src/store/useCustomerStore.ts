@@ -302,35 +302,7 @@ export const upsertGuestFromOrder = async (order: Order): Promise<void> => {
       localStorage.setItem('max-sushi-guests-db', JSON.stringify(updatedList));
     } catch {}
   }
-
-  // Зберігаємо в таблицю public.guests у Supabase (якщо клієнт ще не зареєстрований у public.customers)
-  if (isSupabaseConfigured) {
-    try {
-      const { data: existingCust } = await supabase
-        .from('customers')
-        .select('id')
-        .ilike('phone', buildPhoneIlikePattern(digits))
-        .limit(1);
-
-      if (existingCust && existingCust.length > 0) {
-        return;
-      }
-
-      await supabase.from('guests').upsert(
-        {
-          id: guestProfile.id,
-          phone: guestProfile.phone,
-          name: guestProfile.name,
-          address: guestProfile.address || null,
-          orders_count: guestProfile.ordersCount || 1,
-          last_order_id: guestProfile.lastOrderId || null,
-          created_at: guestProfile.createdAt,
-          updated_at: nowIso,
-        },
-        { onConflict: 'phone' }
-      );
-    } catch {}
-  }
+  // Серверне збереження в public.guests тепер безпечно виконується всередині /api/orders/create
 };
 
 // Автоматична перевірка таблиці orders та синхронізація всіх незареєстрованих клієнтів у таблицю public.guests
@@ -412,6 +384,37 @@ export const syncGuestsFromOrders = async (): Promise<GuestProfile[]> => {
   }
 };
 
+// Кешований серверний запит на перевірку права на знижки (повертає лише true/false без витоку ПД)
+const eligibilityCache = new Map<string, { hasPriorOrders: boolean; usedBirthdayThisYear: boolean; ts: number }>();
+
+const fetchServerEligibility = async (
+  digits: string
+): Promise<{ hasPriorOrders: boolean; usedBirthdayThisYear: boolean } | null> => {
+  if (typeof window === 'undefined' || !isSupabaseConfigured || !digits) return null;
+  const cached = eligibilityCache.get(digits);
+  if (cached && Date.now() - cached.ts < 30_000) {
+    return { hasPriorOrders: cached.hasPriorOrders, usedBirthdayThisYear: cached.usedBirthdayThisYear };
+  }
+  try {
+    const res = await fetch('/api/customer/eligibility', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: digits }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.ok) {
+      const result = {
+        hasPriorOrders: Boolean(data.hasPriorOrders),
+        usedBirthdayThisYear: Boolean(data.usedBirthdayThisYear),
+      };
+      eligibilityCache.set(digits, { ...result, ts: Date.now() });
+      return result;
+    }
+  } catch {}
+  return null;
+};
+
 // Перевірка чи має номер телефону попередні замовлення або чи є він у таблиці гостей (для акції 10% на перше замовлення)
 export const checkPhoneHasOrders = async (phone: string): Promise<boolean> => {
   if (!phone) return false;
@@ -435,29 +438,10 @@ export const checkPhoneHasOrders = async (phone: string): Promise<boolean> => {
     } catch {}
   }
 
-  // 3. Перевірка в Supabase: спочатку таблиця public.guests, потім public.orders
-  if (isSupabaseConfigured) {
-    try {
-      const phonePattern = buildPhoneIlikePattern(digits);
-      const [guestRes, orderRes] = await Promise.all([
-        supabase.from('guests').select('id').ilike('phone', phonePattern).limit(1),
-        supabase
-          .from('orders')
-          .select('id, status')
-          .ilike('phone', phonePattern)
-          .neq('status', 'cancelled')
-          .limit(1),
-      ]);
-
-      if (!guestRes.error && guestRes.data && guestRes.data.length > 0) {
-        return true;
-      }
-      if (!orderRes.error && orderRes.data && orderRes.data.some((o: any) => o.id !== '__settings__')) {
-        return true;
-      }
-    } catch (e) {
-      console.warn('Notice checking customer/guest orders in Supabase:', e);
-    }
+  // 3. Захищена серверна перевірка (/api/customer/eligibility — повертає лише boolean без ПД)
+  const serverRes = await fetchServerEligibility(digits);
+  if (serverRes) {
+    return serverRes.hasPriorOrders;
   }
 
   return false;
@@ -496,22 +480,9 @@ export const checkPhoneUsedBirthdayThisYear = async (phone: string): Promise<boo
     } catch {}
   }
 
-  if (isSupabaseConfigured) {
-    try {
-      const yearStart = `${currentYear}-01-01T00:00:00.000Z`;
-      const { data, error } = await supabase
-        .from('orders')
-        .select('id, comment, status, created_at')
-        .ilike('phone', buildPhoneIlikePattern(digits))
-        .neq('status', 'cancelled')
-        .gte('created_at', yearStart)
-        .ilike('comment', '%URODZINY%')
-        .limit(1);
-
-      if (!error && data && data.length > 0) {
-        return true;
-      }
-    } catch {}
+  const serverRes = await fetchServerEligibility(digits);
+  if (serverRes) {
+    return serverRes.usedBirthdayThisYear;
   }
 
   return false;
@@ -562,7 +533,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     return used;
   },
 
-  // 1. РЕЄСТРАЦІЯ НОВОГО КЛІЄНТА
+  // 1. РЕЄСТРАЦІЯ НОВОГО КЛІЄНТА (через захищений серверний API /api/customer/auth із scrypt-хешуванням)
   registerCustomer: async ({ phone, name, password, email }) => {
     const cleanPhone = phone.trim();
     const cleanName = name.trim();
@@ -576,105 +547,82 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     const cleanDigits = normalizePhone(cleanPhone).replace(/\D/g, '');
     const last9 = cleanDigits.slice(-9);
 
-    // Перевірка на вже існуючий номер або e-mail у локальній базі
-    const existing = db.find(
-      (c) =>
-        normalizePhone(c.phone).replace(/\D/g, '').slice(-9) === last9 ||
-        (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-    );
-
-    if (existing) {
-      throw new Error('userAlreadyExists');
-    }
-
-    // Перевірка на вже існуючого користувача у Supabase (окремо телефон з урахуванням пробілів та e-mail без урахування регістру)
-    if (isSupabaseConfigured) {
-      try {
-        const phonePattern = buildPhoneIlikePattern(last9);
-        const [phoneRes, emailRes] = await Promise.all([
-          supabase.from('customers').select('id').ilike('phone', phonePattern).limit(1),
-          cleanEmail
-            ? supabase.from('customers').select('id').ilike('email', cleanEmail).limit(1)
-            : Promise.resolve({ data: null }),
-        ]);
-
-        if ((phoneRes.data && phoneRes.data.length > 0) || (emailRes.data && emailRes.data.length > 0)) {
-          throw new Error('userAlreadyExists');
-        }
-      } catch (err: any) {
-        if (err?.message === 'userAlreadyExists') throw err;
-      }
-    }
-
-    // Перевіряємо таблицю гостей (public.guests) та замовлень:
-    // Якщо клієнт вже замовляв раніше як гість — підтягуємо його адресу, а акція -10% на 1-ше замовлення стає недоступною
-    const [guestRecord, hasPriorOrders] = await Promise.all([
-      findGuestByPhone(cleanPhone),
-      checkPhoneHasOrders(cleanPhone),
-    ]);
-    const wasGuestBefore = Boolean(guestRecord || hasPriorOrders);
-
-    let defaultAddress: OrderAddress | undefined = guestRecord?.address?.street
-      ? guestRecord.address
-      : undefined;
-
-    if (!defaultAddress && typeof window !== 'undefined') {
+    // Перевірка локальної адреси з попередніх замовлень
+    let localDefaultAddress: OrderAddress | undefined;
+    if (typeof window !== 'undefined') {
       try {
         const localOrders: Order[] = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
         const matchingLocal = localOrders.find(
           (o) => normalizePhone(o.phone).replace(/\D/g, '').slice(-9) === last9
         );
         if (matchingLocal?.address?.street) {
-          defaultAddress = matchingLocal.address;
+          localDefaultAddress = matchingLocal.address;
         }
-      } catch (e) {}
+      } catch {}
     }
 
-    const newProfile: CustomerProfile = {
-      id: `cust_${Date.now()}`,
-      phone: cleanPhone,
-      name: cleanName,
-      email: cleanEmail,
-      password: password,
-      hadGuestOrders: wasGuestBefore || undefined,
-      defaultAddress,
-      preferredLanguage: 'pl',
-      savedAt: new Date().toISOString(),
-    };
+    let newProfile: CustomerProfile | null = null;
+    let wasGuestBefore = false;
 
-    // Зберігаємо в базі користувачів браузера
-    db.push(newProfile);
+    if (typeof window !== 'undefined' && isSupabaseConfigured) {
+      const res = await fetch('/api/customer/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'register',
+          phone: cleanPhone,
+          name: cleanName,
+          email: cleanEmail,
+          password,
+          defaultAddress: localDefaultAddress,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 || data?.error === 'userAlreadyExists') {
+        throw new Error('userAlreadyExists');
+      }
+      if (res.ok && data?.ok && data?.profile) {
+        newProfile = data.profile as CustomerProfile;
+        wasGuestBefore = Boolean(data.wasGuestBefore);
+      } else if (res.status !== 503 && data?.error) {
+        throw new Error(data.error);
+      }
+    }
+
+    // Локальний fallback (якщо БД не налаштована)
+    if (!newProfile) {
+      const existing = db.find(
+        (c) =>
+          normalizePhone(c.phone).replace(/\D/g, '').slice(-9) === last9 ||
+          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
+      );
+      if (existing) throw new Error('userAlreadyExists');
+
+      const hasPrior = await checkPhoneHasOrders(cleanPhone);
+      wasGuestBefore = hasPrior;
+      newProfile = {
+        id: `cust_${Date.now()}`,
+        phone: cleanPhone,
+        name: cleanName,
+        email: cleanEmail,
+        hadGuestOrders: wasGuestBefore || undefined,
+        defaultAddress: localDefaultAddress,
+        preferredLanguage: 'pl',
+        savedAt: new Date().toISOString(),
+      };
+    }
+
+    // Зберігаємо профіль (без пароля!) в localStorage для миттєвого UI
+    const nextDb = db.filter(
+      (c) => normalizePhone(c.phone).replace(/\D/g, '').slice(-9) !== last9
+    );
+    nextDb.push(newProfile);
     if (typeof window !== 'undefined') {
-      localStorage.setItem('max-sushi-customers-db', JSON.stringify(db));
+      localStorage.setItem('max-sushi-customers-db', JSON.stringify(nextDb));
       localStorage.setItem('max-sushi-customer', JSON.stringify(newProfile));
       localStorage.setItem('max-sushi-has-logged-in', 'true');
       localStorage.setItem('max-sushi-last-identifier', cleanPhone);
-    }
-
-    // Зберігаємо безпосередньо в базі даних Supabase (таблиця customers)
-    if (isSupabaseConfigured) {
-      try {
-        const packedAddress = {
-          ...(defaultAddress || {}),
-          ...(wasGuestBefore ? { _hadGuestOrders: true } : {}),
-        };
-        await supabase.from('customers').upsert(
-          {
-            id: newProfile.id,
-            phone: cleanPhone,
-            name: cleanName,
-            email: cleanEmail,
-            password: password,
-            address: Object.keys(packedAddress).length > 0 ? packedAddress : null,
-            language: 'pl',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'phone' }
-        );
-      } catch (err) {
-        console.warn('Notice when saving customer to Supabase:', err);
-      }
     }
 
     set({
@@ -688,19 +636,18 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     return newProfile;
   },
 
-  // 2. УНІФІКОВАНИЙ ВХІД (КЛІЄНТ АБО АДМІНІСТРАТОР)
+  // 2. УНІФІКОВАНИЙ ВХІД (КЛІЄНТ ЧЕРЕЗ СЕРВЕРНИЙ API АБО АДМІНІСТРАТОР ЧЕРЕЗ SUPABASE AUTH)
   loginUser: async (identifier: string, password: string) => {
     const rawId = identifier.trim();
     const cleanPhone = normalizePhone(rawId);
     const cleanEmail = rawId.toLowerCase();
 
-    // Зберігаємо відмітку про вхід для повторних візитів
     if (typeof window !== 'undefined') {
       localStorage.setItem('max-sushi-has-logged-in', 'true');
       localStorage.setItem('max-sushi-last-identifier', rawId);
     }
 
-    // Перевірка 1: ВХІД В АДМІНКУ (виключно через захищений сервер Supabase Auth без збереження пароля в коді)
+    // Перевірка 1: ВХІД В АДМІНКУ (Supabase Auth)
     if (cleanEmail === 'makssushiswidnica@gmail.com' && isSupabaseConfigured) {
       try {
         const { data, error } = await supabase.auth.signInWithPassword({
@@ -715,10 +662,44 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
           }
           return { type: 'admin' };
         }
-      } catch (e) {}
+      } catch {}
     }
 
-    // Перевірка 2: ВХІД КЛІЄНТА
+    // Перевірка 2: Серверна автентифікація клієнта (/api/customer/auth — із підтримкою старих і нових scrypt-паролів)
+    if (typeof window !== 'undefined' && isSupabaseConfigured) {
+      try {
+        const res = await fetch('/api/customer/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'login', identifier: rawId, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+
+        if (res.status === 401 || data?.error === 'invalidPassword') {
+          throw new Error('invalidPassword');
+        }
+        if (res.ok && data?.ok && data?.profile) {
+          const restoredProfile = data.profile as CustomerProfile;
+          const db = getStoredCustomersDb();
+          const last9 = normalizePhone(restoredProfile.phone).replace(/\D/g, '').slice(-9);
+          const nextDb = db.filter(
+            (c) => normalizePhone(c.phone).replace(/\D/g, '').slice(-9) !== last9
+          );
+          nextDb.push(restoredProfile);
+          localStorage.setItem('max-sushi-customers-db', JSON.stringify(nextDb));
+          localStorage.setItem('max-sushi-customer', JSON.stringify(restoredProfile));
+
+          set({ customer: restoredProfile });
+          get().checkEligibility(restoredProfile.phone);
+          get().checkBirthdayUsedThisYear(restoredProfile.phone);
+          return { type: 'customer', profile: restoredProfile };
+        }
+      } catch (e: any) {
+        if (e?.message === 'invalidPassword') throw e;
+      }
+    }
+
+    // Перевірка 3: Локальний fallback для клієнтів, які існували тільки в LocalStorage
     const isEmailLogin = rawId.includes('@');
     const cleanDigits = cleanPhone.replace(/\D/g, '');
     const last9 = cleanDigits.length >= 9 ? cleanDigits.slice(-9) : '';
@@ -741,7 +722,6 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
         throw new Error('invalidPassword');
       }
 
-      // Успішний вхід клієнта
       if (typeof window !== 'undefined') {
         localStorage.setItem('max-sushi-customer', JSON.stringify(customerMatch));
       }
@@ -749,110 +729,6 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
       get().checkEligibility(customerMatch.phone);
       get().checkBirthdayUsedThisYear(customerMatch.phone);
       return { type: 'customer', profile: customerMatch };
-    }
-
-    // Перевірка 3: Пошук у базі даних Supabase (якщо користувач заходить з нового пристрою або іншого браузера)
-    if (isSupabaseConfigured) {
-      try {
-        let remoteUsers: any[] | null = null;
-        if (isEmailLogin && cleanEmail) {
-          const { data } = await supabase
-            .from('customers')
-            .select('id,phone,name,email,password,address,created_at')
-            .ilike('email', cleanEmail)
-            .limit(10);
-          remoteUsers = data;
-        } else {
-          const phoneNeedle = last9 || (cleanDigits.length >= 7 ? cleanDigits : '');
-          if (phoneNeedle) {
-            const { data } = await supabase
-              .from('customers')
-              .select('id,phone,name,email,password,address,created_at')
-              .ilike('phone', buildPhoneIlikePattern(phoneNeedle))
-              .limit(10);
-            remoteUsers = data;
-          }
-        }
-
-        if (remoteUsers && remoteUsers.length > 0) {
-            const remoteUser =
-              remoteUsers.find((u) => !u.password || u.password === password) || remoteUsers[0];
-            if (remoteUser.password && remoteUser.password !== password) {
-              throw new Error('invalidPassword');
-            }
-
-            const rawAddr = remoteUser.address && typeof remoteUser.address === 'object' ? { ...remoteUser.address } : undefined;
-            const extractedBirthDate = rawAddr?._birthDate as string | undefined;
-            const extractedBirthdayUsedYear = rawAddr?._birthdayUsedYear as number | undefined;
-            const extractedHadGuestOrders = Boolean(rawAddr?._hadGuestOrders);
-            if (rawAddr) {
-              delete rawAddr._birthDate;
-              delete rawAddr._birthdayUsedYear;
-              delete rawAddr._hadGuestOrders;
-            }
-            const cleanDefaultAddress = rawAddr && Object.keys(rawAddr).length > 0 ? rawAddr : undefined;
-
-            const restoredProfile: CustomerProfile = {
-              id: remoteUser.id || `cust_${Date.now()}`,
-              phone: remoteUser.phone,
-              name: remoteUser.name,
-              email: remoteUser.email || undefined,
-              password: remoteUser.password || password,
-              birthDate: extractedBirthDate || undefined,
-              birthdayUsedYear: extractedBirthdayUsedYear || undefined,
-              hadGuestOrders: extractedHadGuestOrders || undefined,
-              defaultAddress: cleanDefaultAddress,
-              preferredLanguage: remoteUser.language || 'pl',
-              savedAt: remoteUser.updated_at || new Date().toISOString(),
-            };
-
-            // Синхронізуємо локально для миттєвого доступу
-            db.push(restoredProfile);
-            if (typeof window !== 'undefined') {
-              localStorage.setItem('max-sushi-customers-db', JSON.stringify(db));
-              localStorage.setItem('max-sushi-customer', JSON.stringify(restoredProfile));
-            }
-            set({ customer: restoredProfile });
-            get().checkEligibility(restoredProfile.phone);
-            get().checkBirthdayUsedThisYear(restoredProfile.phone);
-            return { type: 'customer', profile: restoredProfile };
-          }
-      } catch (e: any) {
-        if (e?.message === 'invalidPassword') throw e;
-      }
-    }
-
-    // Якщо користувач ще не створив пароль, але робив замовлення раніше
-    if (cleanPhone.length >= 7) {
-      let foundOrderName = '';
-      if (typeof window !== 'undefined') {
-        try {
-          const localOrders: Order[] = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
-          const matching = localOrders.find((o) => normalizePhone(o.phone).includes(cleanPhone.slice(-9)));
-          if (matching?.name) foundOrderName = matching.name;
-        } catch (e) {}
-      }
-
-      if (foundOrderName) {
-        // Створюємо профіль із введеним паролем для зручності
-        const autoProfile: CustomerProfile = {
-          id: `cust_${Date.now()}`,
-          phone: rawId,
-          name: foundOrderName,
-          email: rawId.includes('@') ? rawId : undefined,
-          password: password,
-          preferredLanguage: 'pl',
-          savedAt: new Date().toISOString(),
-        };
-        db.push(autoProfile);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('max-sushi-customers-db', JSON.stringify(db));
-          localStorage.setItem('max-sushi-customer', JSON.stringify(autoProfile));
-        }
-        set({ customer: autoProfile });
-        get().checkEligibility(autoProfile.phone);
-        return { type: 'customer', profile: autoProfile };
-      }
     }
 
     throw new Error('userNotFound');
@@ -867,46 +743,46 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
       ...data,
       savedAt: new Date().toISOString(),
     };
+    // Не зберігаємо пароль у відкритому вигляді в localStorage
+    const safeForLocal: CustomerProfile = { ...updated };
+    delete safeForLocal.password;
 
     if (typeof window !== 'undefined') {
-      localStorage.setItem('max-sushi-customer', JSON.stringify(updated));
+      localStorage.setItem('max-sushi-customer', JSON.stringify(safeForLocal));
 
-      // Оновлюємо також у базі зареєстрованих клієнтів
       const db = getStoredCustomersDb();
       const idx = db.findIndex((c) => c.id === current.id || normalizePhone(c.phone) === normalizePhone(current.phone));
       if (idx !== -1) {
-        db[idx] = updated;
+        db[idx] = safeForLocal;
       } else {
-        db.push(updated);
+        db.push(safeForLocal);
       }
       localStorage.setItem('max-sushi-customers-db', JSON.stringify(db));
     }
 
-    if (isSupabaseConfigured && updated.phone) {
+    if (typeof window !== 'undefined' && isSupabaseConfigured && updated.phone) {
       try {
-        const packedAddress = {
-          ...(updated.defaultAddress || {}),
-          ...(updated.birthDate ? { _birthDate: updated.birthDate } : {}),
-          ...(updated.birthdayUsedYear ? { _birthdayUsedYear: updated.birthdayUsedYear } : {}),
-          ...(updated.hadGuestOrders ? { _hadGuestOrders: true } : {}),
-        };
-        await supabase.from('customers').upsert(
-          {
+        await fetch('/api/customer/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerId: updated.id,
             phone: updated.phone,
             name: updated.name,
             email: updated.email,
-            password: updated.password,
-            address: Object.keys(packedAddress).length > 0 ? packedAddress : null,
-            language: updated.preferredLanguage,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'phone' }
-        );
-      } catch (err) {}
+            newPassword: data.password,
+            defaultAddress: updated.defaultAddress,
+            birthDate: updated.birthDate,
+            birthdayUsedYear: updated.birthdayUsedYear,
+            hadGuestOrders: updated.hadGuestOrders,
+            preferredLanguage: updated.preferredLanguage,
+          }),
+        });
+      } catch {}
     }
 
     set({
-      customer: updated,
+      customer: safeForLocal,
       ...(updated.birthdayUsedYear === new Date().getFullYear() ? { isBirthdayUsedThisYear: true } : {}),
     });
   },
@@ -914,6 +790,11 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
   logout: () => {
     if (typeof window !== 'undefined') {
       localStorage.removeItem('max-sushi-customer');
+      fetch('/api/customer/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      }).catch(() => {});
     }
     set({ customer: null, activeTab: 'orders', isFirstOrderEligible: false, isBirthdayUsedThisYear: false });
   },
@@ -922,7 +803,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     const customer = get().customer;
     if (!customer || !customer.phone) return [];
 
-    const digits = normalizePhone(customer.phone).slice(-9); // Останні 9 цифр для надійного порівняння
+    const digits = normalizePhone(customer.phone).slice(-9);
     const ordersMap = new Map<string, Order>();
 
     // 1. Спочатку додаємо замовлення з LocalStorage
@@ -939,96 +820,62 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
       }
     }
 
-    // 2. Додаємо або оновлюємо замовлення з Supabase
-    if (isSupabaseConfigured) {
+    // 2. Захищене завантаження власних замовлень клієнта через серверний API (/api/customer/orders)
+    if (typeof window !== 'undefined' && isSupabaseConfigured) {
       try {
-        const CUSTOMER_ORDERS_FULL =
-          'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at,timing_type,scheduled_time,scheduled_date,persons_count,change_from';
-        const CUSTOMER_ORDERS_COMPAT =
-          'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at';
-
-        let { data, error } = await supabase
-          .from('orders')
-          .select(CUSTOMER_ORDERS_FULL)
-          .neq('id', '__settings__')
-          .ilike('phone', `%${digits}%`)
-          .order('created_at', { ascending: false })
-          .limit(30);
-
-        if (
-          error &&
-          (error.code === '42703' ||
-            error.message?.toLowerCase().includes('column') ||
-            error.message?.toLowerCase().includes('does not exist'))
-        ) {
-          const compatRes = await supabase
-            .from('orders')
-            .select(CUSTOMER_ORDERS_COMPAT)
-            .neq('id', '__settings__')
-            .ilike('phone', `%${digits}%`)
-            .order('created_at', { ascending: false })
-            .limit(30);
-          data = compatRes.data as any;
-          error = compatRes.error;
-        }
-
-        if (!error && data) {
-          data.forEach((d: any) => {
-            const rawComment = d.comment || '';
-            const matchScheduled = !d.scheduled_time && rawComment.match(/\[НА ЧАС:\s*([^\]]+)\]/i);
-            const scheduledTime = d.scheduled_time || d.scheduledTime || (matchScheduled ? matchScheduled[1].trim() : undefined);
-            const timingType = d.timing_type || d.timingType || (scheduledTime ? 'scheduled' : 'asap');
-            const cleanComment = matchScheduled ? rawComment.replace(/\[НА ЧАС:\s*[^\]]+\]\s*/i, '').trim() : rawComment;
-
-            const parsedOrder: Order = {
-              id: String(d.id || ''),
-              name: d.customer_name || d.name || 'Клієнт',
-              phone: d.phone || '',
-              deliveryMethod: d.delivery_method || d.deliveryMethod || 'delivery',
-              address: d.address,
-              paymentMethod: d.payment_method || d.paymentMethod || 'blik_online',
-              changeFrom: d.change_from || d.changeFrom,
-              comment: cleanComment,
-              personsCount: d.persons_count || d.personsCount || 1,
-              timingType: timingType,
-              scheduledDate: d.scheduled_date || d.scheduledDate,
-              scheduledTime: scheduledTime,
-              items: Array.isArray(d.items) ? d.items : [],
-              subtotal: Number(d.subtotal || 0),
-              deliveryFee: Number(d.delivery_fee ?? d.deliveryFee ?? 0),
-              total: Number(d.total || 0),
-              status: d.status || 'pending',
-              createdAt: d.created_at || d.createdAt || new Date().toISOString(),
-            };
-            ordersMap.set(parsedOrder.id, parsedOrder);
-          });
+        const res = await fetch('/api/customer/orders', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            'x-customer-id': customer.id || '',
+            'x-customer-phone': customer.phone || '',
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.orders)) {
+            data.orders.forEach((ord: Order) => {
+              if (ord?.id) ordersMap.set(ord.id, ord);
+            });
+          }
         }
       } catch (e) {
-        console.warn('Failed to load orders for customer from Supabase:', e);
+        console.warn('Failed to load customer orders from API:', e);
       }
     }
 
-    // Сортуємо замовлення від найновіших до старіших
     return Array.from(ordersMap.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   },
 }));
 
-// Фонова перевірка права на знижку на перше замовлення та ДР для збереженого профілю
+// Фонова перевірка права на знижку + тихе видавання HttpOnly куки для вже залогіненого клієнта
 if (typeof window !== 'undefined') {
   const initCust = getInitialCustomer();
   if (initCust?.phone) {
-    checkPhoneHasOrders(initCust.phone).then((hasOrders) => {
-      useCustomerStore.setState({ isFirstOrderEligible: !hasOrders });
-    });
-    const currentYear = new Date().getFullYear();
-    if (initCust.birthdayUsedYear === currentYear) {
-      useCustomerStore.setState({ isBirthdayUsedThisYear: true });
-    } else {
-      checkPhoneUsedBirthdayThisYear(initCust.phone).then((used) => {
-        useCustomerStore.setState({ isBirthdayUsedThisYear: used });
-      });
+    // Безшовна видача захищеної сесійної куки для клієнтів, що зайшли до оновлення
+    if (initCust.id && isSupabaseConfigured) {
+      fetch('/api/customer/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'bridge',
+          customerId: initCust.id,
+          phone: initCust.phone,
+        }),
+      }).catch(() => {});
     }
+
+    const initDigits = normalizePhone(initCust.phone).replace(/\D/g, '').slice(-9);
+    fetchServerEligibility(initDigits).then((res) => {
+      if (res) {
+        useCustomerStore.setState({
+          isFirstOrderEligible: !res.hasPriorOrders,
+          isBirthdayUsedThisYear:
+            initCust.birthdayUsedYear === new Date().getFullYear() || res.usedBirthdayThisYear,
+        });
+      }
+    });
   }
 }

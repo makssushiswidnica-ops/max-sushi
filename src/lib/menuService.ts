@@ -15,13 +15,21 @@ export const PUBLIC_PRODUCTS_SELECT =
 
 /**
  * Повідомляє сервер Next.js про зміну меню для миттєвого скидання кешу (revalidateTag)
+ * із передачею адмін-токена Supabase Auth
  */
 export async function triggerMenuCacheRevalidate(scope: 'menu' | 'settings' | 'all' = 'menu'): Promise<void> {
   if (typeof window === 'undefined') return;
   try {
+    const { data } = await supabase.auth.getSession();
+    const token = data?.session?.access_token;
+    if (!token) return;
+
     await fetch('/api/menu/revalidate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       body: JSON.stringify({ scope }),
     });
   } catch {

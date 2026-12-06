@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Order, getSauceChoiceLabel } from '@/types';
 import { products as defaultProducts } from '@/lib/mockData';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { getServerAdminSupabase } from '@/lib/serverSupabase';
 
 // Захист від спаму та повторної відправки одного й того ж замовлення
 const notifiedOrdersCache = new Map<string, number>();
@@ -380,9 +381,10 @@ export async function POST(req: NextRequest) {
 
     // 3. Перевірка наявності замовлення в базі Supabase з кількома спробами (захист від затримки реплікації)
     if (isSupabaseConfigured) {
+      const dbClient = getServerAdminSupabase() || supabase;
       let dbOrder = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const { data: foundOrder } = await supabase
+        const { data: foundOrder } = await dbClient
           .from('orders')
           .select('id')
           .eq('id', orderIdStr)

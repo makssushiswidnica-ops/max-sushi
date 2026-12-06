@@ -268,13 +268,14 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
     }
   }, []);
 
-  // Перевірка активного замовлення авторизованого клієнта
+  // Перевірка активного замовлення авторизованого клієнта (через захищений серверний API)
   const checkCustomerOrderStatus = async () => {
-    if (!customer?.phone) {
+    const activeCust = useCustomerStore.getState().customer;
+    if (!activeCust?.phone) {
       setCustomerOrderStatus(null);
       return;
     }
-    const digits = normalizePhone(customer.phone).slice(-9);
+    const digits = normalizePhone(activeCust.phone).slice(-9);
     if (!digits) {
       setCustomerOrderStatus(null);
       return;
@@ -282,21 +283,18 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
 
     try {
       let activeStatus: 'pending' | 'kitchen' | 'in_delivery' | null = null;
-      if (isSupabaseConfigured) {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('status, created_at')
-          .ilike('phone', `%${digits}%`)
-          .order('created_at', { ascending: false })
-          .limit(10);
-
-        if (!error && data) {
-          const active = data.find((o: any) => o.status !== 'delivered' && o.status !== 'cancelled');
-          if (active) {
-            if (active.status === 'pending') activeStatus = 'pending';
-            else if (active.status === 'confirmed' || active.status === 'preparing') activeStatus = 'kitchen';
-            else if (active.status === 'in_delivery') activeStatus = 'in_delivery';
-          }
+      if (typeof window !== 'undefined' && isSupabaseConfigured) {
+        const res = await fetch('/api/customer/orders?statusOnly=1', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            'x-customer-id': activeCust.id || '',
+            'x-customer-phone': activeCust.phone || '',
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          activeStatus = data?.activeStatus || null;
         }
       } else if (typeof window !== 'undefined') {
         const local = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
@@ -312,7 +310,7 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
       }
 
       setCustomerOrderStatus(activeStatus);
-    } catch (err) { }
+    } catch {}
   };
 
   // Реактивне оновлення статусу замовлення при зміні профілю клієнта
@@ -414,8 +412,8 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
     let lastHeaderCheckAt = Date.now();
 
     const ensureOrdersChannel = () => {
-      if (channel || !isSupabaseConfigured) return;
-      if (!isAdminActive && !useCustomerStore.getState().customer?.phone) return;
+      // Realtime-підписка на всі замовлення відкривається ВИКЛЮЧНО для авторизованого адміна
+      if (channel || !isSupabaseConfigured || !isAdminActive) return;
       channel = supabase
         .channel('header-admin-realtime')
         .on(
@@ -432,7 +430,6 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
                 checkPendingOrders();
               }
             }
-            checkCustomerOrderStatus();
           }
         )
         .subscribe();
