@@ -176,8 +176,9 @@ const ADMIN_ORDERS_SELECT_COMPAT =
   'id,customer_name,phone,delivery_method,address,payment_method,items,subtotal,delivery_fee,total,comment,status,created_at';
 const ORDERS_RECENT_WINDOW_HOURS = 48;
 const ORDERS_PAGE_LIMIT = 50;
-const ORDERS_POLL_INTERVAL_MS = 60000;
-const ORDERS_VISIBILITY_COOLDOWN_MS = 45000;
+const ORDERS_MICRO_CHECK_INTERVAL_MS = 60000; // Легкий мікро-чек (id, status ~1 КБ) раз на 60 сек
+const ORDERS_FULL_SYNC_INTERVAL_MS = 5 * 60 * 1000; // Страховий повний рефетч раз на 5 хв
+const ORDERS_VISIBILITY_COOLDOWN_MS = 30000;
 const VERSION_CHECK_INTERVAL_MS = 7 * 60 * 1000; // Перевірка нової версії деплою кожні 7 хв
 const VERSION_CHECK_MIN_GAP_MS = 5 * 60 * 1000;
 
@@ -223,6 +224,12 @@ export default function AdminPage() {
   // Відстеження вже відомих замовлень, щоб перемикати на "Нові" ЛИШЕ один раз при надходженні нового
   const knownOrderIdsRef = useRef<Set<string>>(new Set());
   const isFirstOrdersLoadRef = useRef(true);
+  const ordersRef = useRef<AdminOrder[]>([]);
+  const hadRealtimeDisconnectRef = useRef(false);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
 
   // Пагінація архівних замовлень та захист від зайвих запитів у Supabase
   const [isLoadingOlderOrders, setIsLoadingOlderOrders] = useState(false);
@@ -2229,7 +2236,202 @@ export default function AdminPage() {
     };
   }, [orders, statsPeriod]);
 
-  // Автозавантаження меню, замовлень та Realtime підписка на Supabase
+  // Точкове дозавантаження лише конкретних замовлень за ID (для мікро-чеку або неповного Realtime payload)
+  const fetchOrdersByIds = async (ids: string[]) => {
+    if (!isSupabaseConfigured || ids.length === 0) return;
+    const cleanIds = Array.from(new Set(ids.filter((id) => id && id !== '__settings__')));
+    if (cleanIds.length === 0) return;
+
+    try {
+      const localAcceptedMap = getLocalAcceptedMap();
+      const { data, error } = await queryOrdersWithColumns((cols) =>
+        supabase
+          .from('orders')
+          .select(cols)
+          .in('id', cleanIds)
+      );
+
+      if (error || !data) return;
+
+      const fetched = data
+        .filter((d: any) => d.id !== '__settings__')
+        .map((d: any) => mapOrderRow(d, localAcceptedMap));
+
+      if (fetched.length === 0) return;
+
+      const brandNewPending = fetched.filter(
+        (o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id)
+      );
+
+      fetched.forEach((o) => knownOrderIdsRef.current.add(o.id));
+
+      setOrders((prev) => {
+        const map = new Map<string, AdminOrder>();
+        prev.forEach((o) => map.set(o.id, o));
+        fetched.forEach((o) => map.set(o.id, o));
+        const next = Array.from(map.values()).sort(
+          (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        );
+        ordersRef.current = next;
+        if (typeof window !== 'undefined') {
+          const hasAnyPending = next.some((item) => item.status === 'pending');
+          window.dispatchEvent(new CustomEvent('admin-orders-updated', { detail: { hasPending: hasAnyPending } }));
+        }
+        return next;
+      });
+
+      if (brandNewPending.length > 0) {
+        setOrderStatusFilter('pending');
+        if (storeSettings.soundNotificationsEnabled) {
+          playOrderSound();
+        }
+        const firstNew = brandNewPending[0];
+        showPushNotification(firstNew.id, firstNew.customer_name, firstNew.total);
+        setUnreadOrderCount((prev) => prev + brandNewPending.length);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch orders by IDs:', err);
+    }
+  };
+
+  // Пряме оновлення одного замовлення в стейті з Realtime payload (із захистом від неповного TOAST payload та дублів звуку)
+  const applyRealtimeOrderChange = (payload: any) => {
+    const eventType = payload?.eventType as 'INSERT' | 'UPDATE' | 'DELETE' | undefined;
+    const rawNew = payload?.new as any;
+    const rawOld = payload?.old as any;
+    const changedId = String(rawNew?.id || rawOld?.id || '');
+
+    if (!changedId || changedId === '__settings__') return;
+
+    if (eventType === 'DELETE') {
+      setOrders((prev) => {
+        const next = prev.filter((o) => o.id !== changedId);
+        ordersRef.current = next;
+        if (typeof window !== 'undefined') {
+          const hasAnyPending = next.some((item) => item.status === 'pending');
+          window.dispatchEvent(new CustomEvent('admin-orders-updated', { detail: { hasPending: hasAnyPending } }));
+        }
+        return next;
+      });
+      return;
+    }
+
+    if (!rawNew) return;
+
+    const existing = ordersRef.current.find((o) => o.id === changedId);
+    const mapped = mapOrderRow(rawNew, getLocalAcceptedMap());
+
+    // Захист від PostgreSQL TOAST: при UPDATE/INSERT, якщо payload.new не містить items або address — зберігаємо існуючі
+    const merged: AdminOrder = existing
+      ? {
+          ...existing,
+          ...mapped,
+          items: Array.isArray(rawNew.items) && rawNew.items.length > 0 ? mapped.items : existing.items,
+          address: rawNew.address !== undefined && rawNew.address !== null ? mapped.address : existing.address,
+          comment: rawNew.comment !== undefined ? mapped.comment : existing.comment,
+          accepted_at: rawNew.accepted_at || existing.accepted_at || mapped.accepted_at,
+          acceptedAt: rawNew.accepted_at || existing.acceptedAt || mapped.acceptedAt,
+        }
+      : mapped;
+
+    const isBrandNew = eventType === 'INSERT' && !knownOrderIdsRef.current.has(changedId);
+    knownOrderIdsRef.current.add(changedId);
+
+    setOrders((prev) => {
+      const existsIdx = prev.findIndex((o) => o.id === changedId);
+      const next =
+        existsIdx >= 0
+          ? prev.map((o) => (o.id === changedId ? merged : o))
+          : [merged, ...prev];
+      next.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      ordersRef.current = next;
+      if (typeof window !== 'undefined') {
+        const hasAnyPending = next.some((item) => item.status === 'pending');
+        window.dispatchEvent(new CustomEvent('admin-orders-updated', { detail: { hasPending: hasAnyPending } }));
+      }
+      return next;
+    });
+
+    if (isBrandNew && merged.status === 'pending') {
+      setOrderStatusFilter('pending');
+      if (storeSettings.soundNotificationsEnabled) {
+        playOrderSound();
+      }
+      showPushNotification(merged.id, merged.customer_name || merged.name, merged.total);
+      setUnreadOrderCount((prev) => prev + 1);
+    }
+
+    // Якщо при INSERT або новому UPDATE рядок прийшов без items (напр. TOAST), довантажуємо лише 1 цей рядок
+    if (!existing && (!Array.isArray(rawNew.items) || rawNew.items.length === 0)) {
+      fetchOrdersByIds([changedId]);
+    }
+  };
+
+  // Легкий 60-секундний мікро-чек (select('id,status') ~1 КБ): качає повні дані ЛИШЕ якщо Realtime щось пропустив
+  const runOrdersMicroCheck = async () => {
+    if (!isSupabaseConfigured) return;
+
+    // Раз на 5 хв виконуємо страховий повний рефетч активного 48-годинного вікна
+    if (Date.now() - lastOrdersFetchAtRef.current >= ORDERS_FULL_SYNC_INTERVAL_MS) {
+      await loadOrders(false, { syncSettings: false });
+      return;
+    }
+
+    try {
+      const cutoffMs = Date.now() - ORDERS_RECENT_WINDOW_HOURS * 60 * 60 * 1000;
+      const cutoffIso = new Date(cutoffMs).toISOString();
+
+      const { data, error } = await supabase
+        .from('orders')
+        .select('id,status')
+        .neq('id', '__settings__')
+        .or(`created_at.gte.${cutoffIso},status.in.(pending,confirmed,preparing,in_delivery)`)
+        .order('created_at', { ascending: false })
+        .limit(ORDERS_PAGE_LIMIT);
+
+      if (error || !data) return;
+
+      const remoteRows = data.filter((r: any) => r.id && r.id !== '__settings__');
+      const localMap = new Map(ordersRef.current.map((o) => [o.id, o]));
+      const remoteIds = new Set(remoteRows.map((r: any) => String(r.id)));
+      const changedIds: string[] = [];
+
+      for (const row of remoteRows) {
+        const id = String(row.id);
+        const localOrder = localMap.get(id);
+        if (!localOrder || localOrder.status !== row.status) {
+          changedIds.push(id);
+        }
+      }
+
+      // Прибираємо з локального стейту видалені на іншому пристрої замовлення в межах 48 год
+      const activeStatuses = new Set(['pending', 'confirmed', 'preparing', 'in_delivery']);
+      const removedIds = ordersRef.current
+        .filter((o) => {
+          if (remoteIds.has(o.id)) return false;
+          const t = new Date(o.created_at).getTime();
+          return activeStatuses.has(o.status) || (!isNaN(t) && t >= cutoffMs);
+        })
+        .map((o) => o.id);
+
+      if (removedIds.length > 0) {
+        const removedSet = new Set(removedIds);
+        setOrders((prev) => {
+          const next = prev.filter((o) => !removedSet.has(o.id));
+          ordersRef.current = next;
+          return next;
+        });
+      }
+
+      if (changedIds.length > 0) {
+        await fetchOrdersByIds(changedIds);
+      }
+    } catch (err) {
+      console.warn('Orders micro-check notice:', err);
+    }
+  };
+
+  // Автозавантаження меню, замовлень та гібридна синхронізація (Realtime + 60с мікро-чек + 5 хв страховий рефетч)
   useEffect(() => {
     if (session) {
       loadMenu();
@@ -2243,7 +2445,7 @@ export default function AdminPage() {
           (payload) => {
             const changedRow = (payload.new || payload.old) as any;
 
-            // Окрема обробка службового рядка '__settings__' без перезавантаження всіх замовлень і звуку
+            // Окрема обробка службового рядка '__settings__' без додавання в замовлення і звуку
             if (changedRow?.id === '__settings__') {
               const rawComment = (payload.new as any)?.comment;
               if (typeof rawComment === 'string' && rawComment.trim()) {
@@ -2256,37 +2458,47 @@ export default function AdminPage() {
               return;
             }
 
-            console.log('Realtime orders change detected:', payload);
-            loadOrders(false, { syncSettings: false });
-            if (payload.eventType === 'INSERT') {
-              playOrderSound();
-              setOrderStatusFilter('pending');
-              const newOrder = payload.new as any;
-              showPushNotification(newOrder?.id, newOrder?.customer_name || newOrder?.name, newOrder?.total);
-              setUnreadOrderCount((prev) => prev + 1);
-            }
+            applyRealtimeOrderChange(payload);
           }
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            hadRealtimeDisconnectRef.current = true;
+          } else if (status === 'SUBSCRIBED' && hadRealtimeDisconnectRef.current) {
+            hadRealtimeDisconnectRef.current = false;
+            loadOrders(false, { syncSettings: true });
+          }
+        });
 
-      // Резервний поллінг раз на 60 секунд (основна доставка подій — через Realtime), зупиняється при неактивній вкладці
+      // Раз на 60 сек — легкий мікро-чек (id, status ~1 КБ); раз на 5 хв — страховий повний рефетч (пауза при document.hidden)
       const interval = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) {
           return;
         }
-        loadOrders(false, { syncSettings: false });
-      }, ORDERS_POLL_INTERVAL_MS);
+        runOrdersMicroCheck();
+      }, ORDERS_MICRO_CHECK_INTERVAL_MS);
 
-      // Миттєве оновлення при поверненні на вкладку (не частіше ніж раз на 45 сек)
+      // Миттєве оновлення при поверненні на вкладку (не частіше ніж раз на 30 сек)
       const handleVisibilityChange = () => {
         if (typeof document !== 'undefined' && !document.hidden) {
           if (Date.now() - lastOrdersFetchAtRef.current >= ORDERS_VISIBILITY_COOLDOWN_MS) {
             loadOrders(false, { syncSettings: true });
+          } else {
+            runOrdersMicroCheck();
           }
         }
       };
+
+      // Миттєве оновлення при відновленні інтернету / Wi-Fi після збою або сну
+      const handleOnline = () => {
+        loadOrders(false, { syncSettings: true });
+      };
+
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline);
       }
 
       return () => {
@@ -2294,6 +2506,9 @@ export default function AdminPage() {
         clearInterval(interval);
         if (typeof document !== 'undefined') {
           document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('online', handleOnline);
         }
       };
     }

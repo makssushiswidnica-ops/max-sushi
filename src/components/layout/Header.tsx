@@ -370,12 +370,11 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
       if (isMounted) {
         setIsAdmin(adminLogged);
         if (adminLogged) {
+          ensureOrdersChannel();
           checkPendingOrders();
         }
       }
     };
-
-    verifyAdmin();
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
       const email = session?.user?.email?.toLowerCase() || '';
@@ -384,6 +383,7 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
       if (isMounted) {
         setIsAdmin(adminActive);
         if (adminActive) {
+          ensureOrdersChannel();
           checkPendingOrders();
         } else {
           setHasNewAdminOrder(false);
@@ -411,6 +411,8 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
     window.addEventListener('storage', onOrdersUpdate);
 
     let channel: any = null;
+    let lastHeaderCheckAt = Date.now();
+
     const ensureOrdersChannel = () => {
       if (channel || !isSupabaseConfigured) return;
       if (!isAdminActive && !useCustomerStore.getState().customer?.phone) return;
@@ -435,11 +437,12 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
         )
         .subscribe();
     };
+
+    verifyAdmin();
     ensureOrdersChannel();
 
-    // Резервний поллінг раз на 60 сек лише для адміна або авторизованого клієнта при активній вкладці
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+    const runHeaderStatusSync = () => {
+      lastHeaderCheckAt = Date.now();
       ensureOrdersChannel();
       if (isAdminActive) {
         checkPendingOrders();
@@ -447,7 +450,27 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
       if (useCustomerStore.getState().customer?.phone) {
         checkCustomerOrderStatus();
       }
-    }, 60000);
+    };
+
+    // Резервний поллінг раз на 5 хв лише для адміна або авторизованого клієнта при активній вкладці (Realtime обробляє події миттєво)
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      runHeaderStatusSync();
+    }, 5 * 60 * 1000);
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        if (Date.now() - lastHeaderCheckAt >= 60000) {
+          runHeaderStatusSync();
+        }
+      }
+    };
+    const handleOnline = () => runHeaderStatusSync();
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    window.addEventListener('online', handleOnline);
 
     return () => {
       isMounted = false;
@@ -456,6 +479,10 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
       window.removeEventListener('max-sushi-new-order', onNewOrder);
       window.removeEventListener('admin-orders-updated', onOrdersUpdate);
       window.removeEventListener('storage', onOrdersUpdate);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      window.removeEventListener('online', handleOnline);
       if (channel) {
         supabase.removeChannel(channel);
       }
