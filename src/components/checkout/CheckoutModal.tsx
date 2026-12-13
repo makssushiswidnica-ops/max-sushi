@@ -26,6 +26,8 @@ import {
   Cake,
   UserPlus,
   LogIn,
+  Calendar,
+  ChevronDown,
 } from 'lucide-react';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input } from '@/components/ui/Input';
@@ -38,6 +40,17 @@ import {
 } from '@/store/useCustomerStore';
 import { useI18n } from '@/lib/i18nContext';
 import { createOrder } from '@/lib/supabase';
+import { StoreCalendarPicker } from '@/components/ui/StoreCalendarPicker';
+import {
+  formatScheduledDateLabel,
+  getCalendarDayStatus,
+  getFirstAvailableFutureDateKey,
+  getFutureDateTimeBounds,
+  getWarsawDateParts,
+  isCalendarDaySelectable,
+  isTodayClosedByCalendar,
+  normalizeStoreCalendar,
+} from '@/lib/storeCalendar';
 import { brandTheme } from '@/config/theme';
 import { formatPrice, getItemUnitPrice, isPromotionalProduct, cn } from '@/lib/utils';
 import { DeliveryMethod, PaymentMethod, Order, OrderAddress, DeliveryZoneId } from '@/types';
@@ -370,6 +383,18 @@ export function CheckoutModal() {
   const [isBirthdayChecked, setIsBirthdayChecked] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
+  const [orderSubmitError, setOrderSubmitError] = useState<string | null>(null);
+  // Тихий анти-бот захист: нейтральне приховане поле (Honeypot) та таймер відкриття форми (Time-trap)
+  const [hpRef, setHpRef] = useState('');
+  const formOpenedAtRef = React.useRef<number>(Date.now());
+
+  React.useEffect(() => {
+    if (isCheckoutOpen) {
+      formOpenedAtRef.current = Date.now();
+      setHpRef('');
+      setOrderSubmitError(null);
+    }
+  }, [isCheckoutOpen]);
 
   // Тестовий перегляд вікна успіху гостя без створення реального замовлення в базі/Telegram
   React.useEffect(() => {
@@ -412,6 +437,10 @@ export function CheckoutModal() {
   }, [setIsCheckoutOpen]);
 
   const storeSettings = useSettingsStore();
+  const storeCalendar = React.useMemo(
+    () => normalizeStoreCalendar(storeSettings.storeCalendar),
+    [storeSettings.storeCalendar]
+  );
   const effectiveOrdersMode = storeSettings.ordersAcceptanceMode || (storeSettings.isOrdersPaused ? 'paused_today' : 'open');
   const isPickup = deliveryMethod === 'pickup';
   const subtotal = useCartStore((s) => s.getSubtotal)();
@@ -472,8 +501,8 @@ export function CheckoutModal() {
   const [phoneUsedBirthday, setPhoneUsedBirthday] = useState(false);
   const isBirthdayBlocked = Boolean(
     isBirthdayUsedThisYear ||
-      phoneUsedBirthday ||
-      customer?.birthdayUsedYear === new Date().getFullYear()
+    phoneUsedBirthday ||
+    customer?.birthdayUsedYear === new Date().getFullYear()
   );
   const birthdayPromo = storeSettings.birthdayPromo ?? { enabled: true, discountPercent: 10 };
   const isBirthdayApplied = Boolean(birthdayPromo.enabled && isBirthdayChecked && !isBirthdayBlocked);
@@ -530,50 +559,89 @@ export function CheckoutModal() {
       0
     ).getTime();
 
-    // Дедлайн прийому замовлень на сьогодні: якщо сьогодні вихідний (понеділок) або поточний час + очікування перевищує час закриття
-    const isTodayCutoffPassed = isTodayClosed || (now.getTime() + requiredWait * 60000) >= todayClosingMs;
+    // Дедлайн прийому замовлень на сьогодні: вихідний, примусово закритий день у календарі або залишилось менше часу очікування
+    const { isAdminClosedToday, isMondayClosedToday, todayKey } = isTodayClosedByCalendar(storeCalendar, now);
+    const isTodayClosedBySchedule = isAdminClosedToday || isMondayClosedToday;
+    const isTodayCutoffPassed =
+      isTodayClosedBySchedule || (now.getTime() + requiredWait * 60000) >= todayClosingMs;
 
-    // Розрахунок мінімального часу для замовлення на сьогодні
-    const minDate = new Date(now.getTime() + requiredWait * 60000);
-    let targetHour = Math.max(12, minDate.getHours()); // ресторан відчиняється о 12:00
-    let roundedMins = Math.ceil(minDate.getMinutes() / 5) * 5;
-    if (roundedMins >= 60) {
-      roundedMins = 0;
-      targetHour += 1;
+    // Розрахунок мінімального часу для замовлення на сьогодні:
+    // якщо зараз раніше 12:00 (до відкриття ресторану) — рахуємо 12:00 + requiredWait
+    let todayMinTimeString: string;
+    if (now.getHours() < 12) {
+      let openHour = 12;
+      let openMins = Math.ceil(requiredWait / 5) * 5;
+      if (openMins >= 60) {
+        openHour += Math.floor(openMins / 60);
+        openMins = openMins % 60;
+      }
+      todayMinTimeString = `${String(Math.min(todayClosingHour, openHour)).padStart(2, '0')}:${String(openMins).padStart(2, '0')}`;
+    } else {
+      const minDate = new Date(now.getTime() + requiredWait * 60000);
+      let targetHour = Math.max(12, minDate.getHours());
+      let roundedMins = Math.ceil(minDate.getMinutes() / 5) * 5;
+      if (roundedMins >= 60) {
+        roundedMins = 0;
+        targetHour += 1;
+      }
+      todayMinTimeString = `${String(Math.min(todayClosingHour, targetHour)).padStart(2, '0')}:${String(roundedMins).padStart(2, '0')}`;
     }
-
-    const todayMinTimeString = `${String(Math.min(todayClosingHour, targetHour)).padStart(2, '0')}:${String(roundedMins).padStart(2, '0')}`;
     const todayMaxTimeString = `${String(todayClosingHour).padStart(2, '0')}:00`;
 
-    // Параметри для завтра: заклад відкривається о 12:00, отже найраніший час замовлення — 12:00 + час виконання (з адмінки)
-    const tomorrowDay = (day + 1) % 7;
-    const tomorrowClosingHour = (tomorrowDay === 5 || tomorrowDay === 6) ? 22 : 21;
-    let tomorrowHour = 12;
-    let tomorrowMins = Math.ceil(requiredWait / 5) * 5;
-    if (tomorrowMins >= 60) {
-      tomorrowHour += Math.floor(tomorrowMins / 60);
-      tomorrowMins = tomorrowMins % 60;
-    }
-    const tomorrowMinTimeString = `${String(tomorrowHour).padStart(2, '0')}:${String(tomorrowMins).padStart(2, '0')}`;
-    const tomorrowMaxTimeString = `${String(tomorrowClosingHour).padStart(2, '0')}:00`;
+    // Найближча доступна майбутня дата (з урахуванням closedDates, onlyTodayMode та preorderDates)
+    const firstFutureDateKey = getFirstAvailableFutureDateKey(storeCalendar, {
+      now,
+      isStoreClosed: effectiveOrdersMode === 'closed',
+    });
+
+    const fallbackFutureKey = firstFutureDateKey || todayKey;
+    const futureBounds = getFutureDateTimeBounds(fallbackFutureKey, prepWaitTimeMinutes, isPickup);
 
     return {
+      todayKey,
       requiredWait,
       todayClosingHour,
-      isTodayClosed,
+      isAdminClosedToday,
+      isMondayClosedToday,
+      isTodayClosed: isTodayClosedBySchedule,
       isTodayCutoffPassed,
       todayMinTimeString,
       todayMaxTimeString,
-      tomorrowClosingHour,
-      tomorrowMinTimeString,
-      tomorrowMaxTimeString,
+      firstFutureDateKey,
+      tomorrowClosingHour: futureBounds.closingHour,
+      tomorrowMinTimeString: futureBounds.minTime,
+      tomorrowMaxTimeString: futureBounds.maxTime,
     };
   };
 
   const bounds = getSchedulingBounds();
-  const [scheduledDate, setScheduledDate] = useState<'today' | 'tomorrow'>(() => {
-    return bounds.isTodayCutoffPassed ? 'tomorrow' : 'today';
+  const isTodayUnavailable =
+    bounds.isTodayClosed ||
+    bounds.isTodayCutoffPassed ||
+    effectiveOrdersMode === 'paused_today' ||
+    effectiveOrdersMode === 'closed';
+
+  const [scheduledDateKey, setScheduledDateKey] = useState<string>(() => {
+    return isTodayUnavailable && bounds.firstFutureDateKey
+      ? bounds.firstFutureDateKey
+      : bounds.todayKey;
   });
+  const [isCalendarExpanded, setIsCalendarExpanded] = useState<boolean>(() => isTodayUnavailable);
+
+  const isFutureDateSelected = scheduledDateKey > bounds.todayKey;
+  const activeTimeBounds = isFutureDateSelected
+    ? getFutureDateTimeBounds(scheduledDateKey, prepWaitTimeMinutes, isPickup)
+    : {
+      minTime: bounds.todayMinTimeString,
+      maxTime: bounds.todayMaxTimeString,
+      closingHour: bounds.todayClosingHour,
+    };
+  const selectedDateStatus = getCalendarDayStatus(scheduledDateKey, storeCalendar, {
+    isTodayCutoffPassed: bounds.isTodayCutoffPassed,
+    isTodayPaused: effectiveOrdersMode === 'paused_today',
+    isStoreClosed: effectiveOrdersMode === 'closed',
+  });
+  const isSelectedDateValid = isCalendarDaySelectable(selectedDateStatus);
 
   const checkoutSchema = React.useMemo(() => createCheckoutSchema(t, locale), [t, locale]);
   const schemaResolver = React.useMemo(() => createZodResolver(checkoutSchema), [checkoutSchema]);
@@ -712,35 +780,81 @@ export function CheckoutModal() {
     return () => clearTimeout(timer);
   }, [watchCity, watchStreet, watchHouse, deliveryMethod, selectedZone, calculateDistanceFee]);
 
-  // Автоматичне перемикання на "Завтра", якщо час прийому замовлень на сьогодні вичерпано
+  // При кожному відкритті вікна замовлення актуалізуємо стартову дату (щоб після опівночі сьогоднішній робочий день був доступний одразу!)
   React.useEffect(() => {
-    if (bounds.isTodayCutoffPassed) {
-      setScheduledDate('tomorrow');
-      if (selectedTiming === 'asap') {
-        setValue('timingType', 'scheduled');
-        setValue('scheduledTime', bounds.tomorrowMinTimeString);
-      }
+    if (!isCheckoutOpen) return;
+    if (!isTodayUnavailable) {
+      setScheduledDateKey(bounds.todayKey);
+      setIsCalendarExpanded(false);
+      setValue('timingType', 'asap');
+      setValue('scheduledTime', '');
+    } else if (bounds.firstFutureDateKey) {
+      setScheduledDateKey(bounds.firstFutureDateKey);
+      setIsCalendarExpanded(true);
+      const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
+      setValue('timingType', 'scheduled');
+      setValue('scheduledTime', fb.minTime, { shouldValidate: true });
     }
-  }, [bounds.isTodayCutoffPassed, isPickup]);
+  }, [isCheckoutOpen]);
 
-  // Обробник швидкого перемикання на замовлення на завтра при перевантаженій кухні
+  // Автоматичне перемикання на найближчу відкриту дату, якщо на сьогодні прийом недоступний
+  React.useEffect(() => {
+    if (storeCalendar.onlyTodayMode && scheduledDateKey > bounds.todayKey) {
+      setScheduledDateKey(bounds.todayKey);
+      if (!isTodayUnavailable) {
+        setValue('scheduledTime', bounds.todayMinTimeString);
+      }
+      return;
+    }
+
+    if (isTodayUnavailable && bounds.firstFutureDateKey) {
+      if (scheduledDateKey === bounds.todayKey || !isSelectedDateValid) {
+        setScheduledDateKey(bounds.firstFutureDateKey);
+        setIsCalendarExpanded(true);
+        const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
+        setValue('timingType', 'scheduled');
+        setValue('scheduledTime', fb.minTime, { shouldValidate: true });
+      } else if (selectedTiming === 'asap') {
+        setValue('timingType', 'scheduled');
+        setValue('scheduledTime', activeTimeBounds.minTime, { shouldValidate: true });
+      }
+    } else if (!isSelectedDateValid && bounds.firstFutureDateKey) {
+      setScheduledDateKey(bounds.firstFutureDateKey);
+      const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
+      setValue('scheduledTime', fb.minTime, { shouldValidate: true });
+    }
+  }, [
+    isTodayUnavailable,
+    isSelectedDateValid,
+    storeCalendar.onlyTodayMode,
+    bounds.firstFutureDateKey,
+    bounds.todayKey,
+    isPickup,
+  ]);
+
+  // Обробник швидкого перемикання на календар майбутньої дати (з CartDrawer або банера паузи)
   React.useEffect(() => {
     const handleSetTomorrow = () => {
-      setScheduledDate('tomorrow');
-      setValue('timingType', 'scheduled');
-      setValue('scheduledTime', bounds.tomorrowMinTimeString);
+      if (bounds.firstFutureDateKey) {
+        setScheduledDateKey(bounds.firstFutureDateKey);
+        setIsCalendarExpanded(true);
+        const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
+        setValue('timingType', 'scheduled');
+        setValue('scheduledTime', fb.minTime, { shouldValidate: true });
+      }
     };
     window.addEventListener('set-checkout-order-tomorrow', handleSetTomorrow);
     return () => window.removeEventListener('set-checkout-order-tomorrow', handleSetTomorrow);
-  }, [bounds.tomorrowMinTimeString, setValue]);
+  }, [bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup, setValue]);
 
-  // Корекція часу, якщо обрано значення менше ніж мінімально дозволений час для обраного дня
+  // Корекція часу, якщо обрано значення поза межами роботи для обраної дати
   React.useEffect(() => {
-    const minTime = scheduledDate === 'tomorrow' ? bounds.tomorrowMinTimeString : bounds.todayMinTimeString;
-    if (selectedScheduledTime && selectedScheduledTime < minTime) {
-      setValue('scheduledTime', minTime);
+    if (selectedScheduledTime && selectedScheduledTime < activeTimeBounds.minTime) {
+      setValue('scheduledTime', activeTimeBounds.minTime);
+    } else if (selectedScheduledTime && selectedScheduledTime > activeTimeBounds.maxTime) {
+      setValue('scheduledTime', activeTimeBounds.maxTime);
     }
-  }, [scheduledDate, bounds.tomorrowMinTimeString, bounds.todayMinTimeString, selectedScheduledTime]);
+  }, [scheduledDateKey, activeTimeBounds.minTime, activeTimeBounds.maxTime, selectedScheduledTime, setValue]);
 
   // Автоматичне автозаповнення контактів та адреси зі збереженого профілю клієнта + автоактивація ДР
   React.useEffect(() => {
@@ -814,13 +928,16 @@ export function CheckoutModal() {
       return;
     }
 
-    // Якщо прийом замовлень призупинено в адмінці через перевантаження кухні — дозволено ТІЛЬКИ на завтра
-    if (effectiveOrdersMode === 'paused_today' && (scheduledDate !== 'tomorrow' || values.timingType !== 'scheduled')) {
+    // Якщо прийом замовлень призупинено в адмінці через перевантаження кухні — дозволено ТІЛЬКИ майбутні відкриті дати
+    if (effectiveOrdersMode === 'paused_today' && (!isFutureDateSelected || !isSelectedDateValid || values.timingType !== 'scheduled')) {
       return;
     }
 
-    // Якщо прийом замовлень на сьогодні завершено, забороняємо замовлення ASAP
-    if (bounds.isTodayCutoffPassed && values.timingType === 'asap') {
+    // Якщо прийом замовлень на сьогодні недоступний — забороняємо ASAP; для обраної дати перевіряємо її валідність у календарі
+    if (isTodayUnavailable && values.timingType === 'asap') {
+      return;
+    }
+    if (values.timingType === 'scheduled' && !isSelectedDateValid) {
       return;
     }
 
@@ -851,20 +968,20 @@ export function CheckoutModal() {
               return;
             }
           }
-        } catch {}
+        } catch { }
       }
     }
 
     setIsSubmitting(true);
+    setOrderSubmitError(null);
     try {
       const orderId = `MS-${Math.floor(100000 + Math.random() * 900000)}`;
 
+      const chosenTimeStr = values.scheduledTime || activeTimeBounds.minTime;
       const finalScheduledTime = values.timingType === 'scheduled'
-        ? (scheduledDate === 'tomorrow'
-          ? (locale === 'pl'
-            ? `Jutro, ${values.scheduledTime || bounds.tomorrowMinTimeString}`
-            : `Завтра, ${values.scheduledTime || bounds.tomorrowMinTimeString}`)
-          : (values.scheduledTime || bounds.todayMinTimeString))
+        ? (isFutureDateSelected
+          ? `${formatScheduledDateLabel(scheduledDateKey, locale)}, ${chosenTimeStr}`
+          : chosenTimeStr)
         : undefined;
 
       const orderData: Order = {
@@ -900,7 +1017,7 @@ export function CheckoutModal() {
           .trim() || undefined,
         personsCount,
         timingType: values.timingType,
-        scheduledDate: values.timingType === 'scheduled' ? scheduledDate : undefined,
+        scheduledDate: values.timingType === 'scheduled' ? scheduledDateKey : bounds.todayKey,
         scheduledTime: finalScheduledTime,
         items,
         subtotal,
@@ -913,7 +1030,46 @@ export function CheckoutModal() {
         createdAt: new Date().toISOString(),
       };
 
-      await createOrder(orderData);
+      const elapsedMs = Math.max(0, Date.now() - formOpenedAtRef.current);
+      const orderResult = await createOrder(orderData, {
+        hp: hpRef,
+        elapsedMs,
+      });
+
+      if (!orderResult.success) {
+        if (orderResult.errorCode === 'invalidPhone') {
+          setOrderSubmitError(
+            locale === 'pl'
+              ? 'Proszę podać prawidłowy numer telefonu.'
+              : 'Будь ласка, введіть коректний номер телефону.'
+          );
+        } else if (orderResult.errorCode === 'dateClosed' || orderResult.errorCode === 'onlyTodayMode' || orderResult.errorCode === 'storeClosed') {
+          setOrderSubmitError(
+            locale === 'pl'
+              ? 'Wybrany dzień jest niedostępny do zamówień online. Wybierz inną datę w kalendarzu.'
+              : 'Обрана дата недоступна для онлайн-замовлень. Будь ласка, оберіть іншу дату в календарі.'
+          );
+        } else if (orderResult.errorCode === 'rateLimited') {
+          setOrderSubmitError(
+            locale === 'pl'
+              ? 'Zbyt wiele zamówień w krótkim czasie. Spróbuj ponownie za kilka minut lub zadzwoń do lokalu.'
+              : 'Забагато замовлень за короткий час. Спробуйте через кілька хвилин або зателефонуйте нам.'
+          );
+        } else {
+          setOrderSubmitError(
+            locale === 'pl'
+              ? 'Nie udało się wysłać zamówienia. Spróbuj ponownie.'
+              : 'Не вдалося оформити замовлення. Спробуйте ще раз.'
+          );
+        }
+        return;
+      }
+
+      if (orderResult.silentDrop) {
+        setCreatedOrder(orderData);
+        clearCart();
+        return;
+      }
 
       // Якщо використано знижку на перше замовлення, миттєво знімаємо право на повторну знижку
       if (firstOrderDiscount > 0) {
@@ -946,9 +1102,9 @@ export function CheckoutModal() {
             defaultAddress: addressObj,
             ...(isBirthdayApplied
               ? {
-                  birthDate: customer.birthDate || todayIso,
-                  birthdayUsedYear: currentYear,
-                }
+                birthDate: customer.birthDate || todayIso,
+                birthdayUsedYear: currentYear,
+              }
               : {}),
           });
         } else {
@@ -1042,8 +1198,8 @@ export function CheckoutModal() {
                 {createdOrder.deliveryMethod === 'delivery'
                   ? t.checkout.delivery
                   : (pickupDiscountAmount > 0)
-                  ? `${t.checkout.pickup} (-${brandTheme.delivery.pickupDiscountPercent}%)`
-                  : t.checkout.pickup}
+                    ? `${t.checkout.pickup} (-${brandTheme.delivery.pickupDiscountPercent}%)`
+                    : t.checkout.pickup}
               </span>
             </div>
 
@@ -1199,6 +1355,29 @@ export function CheckoutModal() {
       ) : (
         /* Форма замовлення */
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-3.5 sm:space-y-4 max-w-full">
+          {/* Тихе Honeypot-поле для відсікання автоматичних ботів (невидиме для клієнтів, без автозаповнення) */}
+          <div
+            aria-hidden="true"
+            className="absolute -left-[9999px] top-auto w-px h-px overflow-hidden opacity-0 pointer-events-none"
+          >
+            <label htmlFor="ms_hp_ref">Reference</label>
+            <input
+              id="ms_hp_ref"
+              name="hp_ref"
+              type="text"
+              value={hpRef}
+              onChange={(e) => setHpRef(e.target.value)}
+              tabIndex={-1}
+              autoComplete="new-password"
+            />
+          </div>
+
+          {orderSubmitError && (
+            <div className="p-3 rounded-xl bg-red-950/50 border border-red-500/60 flex items-center gap-2.5 text-xs text-red-200 animate-in fade-in duration-200">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{orderSubmitError}</span>
+            </div>
+          )}
           {/* Попередження, якщо прийом замовлень призупинено з адмінки */}
           {effectiveOrdersMode === 'closed' ? (
             <div className="p-3 sm:p-3.5 rounded-xl bg-red-950/40 border border-red-500/50 flex items-start justify-between gap-3 text-xs animate-in fade-in duration-200">
@@ -1228,13 +1407,17 @@ export function CheckoutModal() {
                     {locale === 'pl' ? 'Zamówienia na dzisiaj wstrzymane' : 'Замовлення на сьогодні призупинено'}
                   </div>
                   <p className="text-[11px] text-zinc-300 leading-snug">
-                    {scheduledDate === 'tomorrow' && selectedTiming === 'scheduled'
+                    {isFutureDateSelected && selectedTiming === 'scheduled' && isSelectedDateValid
                       ? (locale === 'pl'
-                          ? 'Dziękujemy! Przygotujemy Twoje zamówienie jutro na wskazaną godzinę.'
-                          : 'Дякуємо! Ми приготуємо ваше замовлення завтра точно на вказаний час.')
-                      : (locale === 'pl'
-                          ? 'Kuchnia jest dziś przeciążona. Złóż zamówienie na jutro na dogodną godzinę або zadzwoń do lokalu:'
-                          : 'Кухня на сьогодні перевантажена. Оформіть замовлення на завтра на зручний час або зателефонуйте:')}{' '}
+                        ? `Dziękujemy! Przygotujemy Twoje zamówienie na ${formatScheduledDateLabel(scheduledDateKey, locale)} na wskazaną godzinę.`
+                        : `Дякуємо! Ми приготуємо ваше замовлення на ${formatScheduledDateLabel(scheduledDateKey, locale)} точно на вказаний час.`)
+                      : bounds.firstFutureDateKey
+                        ? (locale === 'pl'
+                          ? 'Kuchnia jest dziś przeciążona. Wybierz inny dostępny dzień w kalendarzu lub zadzwoń do lokalu:'
+                          : 'Кухня на сьогодні перевантажена. Оберіть інший доступний день у календарі або зателефонуйте:')
+                        : (locale === 'pl'
+                          ? 'Przyjmowanie zamówień na dzisiaj zostało wstrzymane. W razie pytań zadzwoń do lokalu:'
+                          : 'Прийом замовлень на сьогодні призупинено. З питань замовлення телефонуйте:')}{' '}
                     <a href={`tel:${brandTheme.contacts.phoneRaw}`} className="text-amber-400 font-bold hover:underline">
                       {brandTheme.contacts.phone}
                     </a>
@@ -1242,17 +1425,19 @@ export function CheckoutModal() {
                 </div>
               </div>
 
-              {(scheduledDate !== 'tomorrow' || selectedTiming !== 'scheduled') && (
+              {bounds.firstFutureDateKey && (!isFutureDateSelected || selectedTiming !== 'scheduled') && (
                 <button
                   type="button"
                   onClick={() => {
-                    setScheduledDate('tomorrow');
+                    if (!bounds.firstFutureDateKey) return;
+                    setScheduledDateKey(bounds.firstFutureDateKey);
+                    const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
                     setValue('timingType', 'scheduled');
-                    setValue('scheduledTime', bounds.tomorrowMinTimeString);
+                    setValue('scheduledTime', fb.minTime);
                   }}
                   className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-black text-xs shrink-0 transition-all cursor-pointer shadow-sm select-none active:scale-95 whitespace-nowrap"
                 >
-                  {locale === 'pl' ? 'Przełącz na jutro' : 'Обрати на завтра'}
+                  {locale === 'pl' ? 'Wybierz inną datę' : 'Обрати дату'}
                 </button>
               )}
             </div>
@@ -1271,8 +1456,8 @@ export function CheckoutModal() {
                   clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
                 }}
                 className={`flex items-center justify-center gap-2 p-2.5 sm:p-3 border text-center transition-all cursor-pointer select-none ${deliveryMethod === 'delivery'
-                    ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
-                    : 'bg-[#181822] border-white/5 text-zinc-400 hover:text-white'
+                  ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
+                  : 'bg-[#181822] border-white/5 text-zinc-400 hover:text-white'
                   }`}
               >
                 <Truck className={`w-4 h-4 shrink-0 ${deliveryMethod === 'delivery' ? 'text-[#e50914]' : ''}`} />
@@ -1292,8 +1477,8 @@ export function CheckoutModal() {
                   clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
                 }}
                 className={`flex items-center justify-center gap-2 p-2.5 sm:p-3 border text-center transition-all cursor-pointer select-none ${deliveryMethod === 'pickup'
-                    ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
-                    : 'bg-[#181822] border-white/5 text-zinc-400 hover:text-white'
+                  ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
+                  : 'bg-[#181822] border-white/5 text-zinc-400 hover:text-white'
                   }`}
               >
                 <Store className={`w-4 h-4 shrink-0 ${deliveryMethod === 'pickup' ? 'text-[#e50914]' : ''}`} />
@@ -1357,45 +1542,45 @@ export function CheckoutModal() {
                 </span>
               </div>
             ) : (
-            <label
-              htmlFor="birthday-discount-checkbox"
-              className={cn(
-                'flex items-start gap-2.5 p-2.5 sm:p-3 rounded-xl border transition-all cursor-pointer select-none',
-                isBirthdayChecked
-                  ? 'bg-[#e50914]/15 border-[#e50914] shadow-sm shadow-[#e50914]/15'
-                  : 'bg-[#14141c] border-white/10 hover:border-white/20'
-              )}
-            >
-              <input
-                id="birthday-discount-checkbox"
-                type="checkbox"
-                checked={isBirthdayChecked}
-                onChange={(e) => setIsBirthdayChecked(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#0d0d12] text-[#e50914] accent-[#e50914] cursor-pointer shrink-0"
-              />
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <Cake className={cn('w-3.5 h-3.5 shrink-0', isBirthdayChecked ? 'text-[#ff4d58]' : 'text-zinc-400')} />
-                  <span className="text-xs sm:text-sm font-bold text-white leading-tight">
-                    {locale === 'pl'
-                      ? `Mam dziś urodziny (-${birthdayPromo.discountPercent || 10}%)`
-                      : `У мене сьогодні день народження (-${birthdayPromo.discountPercent || 10}%)`}
-                  </span>
-                </div>
-                <p className="text-[10.5px] sm:text-[11px] text-zinc-400 leading-snug">
-                  {locale === 'pl'
-                    ? 'Rabat obowiązuje po okazaniu dokumentu potwierdzającego datę urodzenia przy odbiorze / u kuriera. Nie łączy się z zestawami promocyjnymi, innymi promocjami i rabatem za odbiór osobisty (-5%).'
-                    : 'Знижка діє за наявності документа, що підтверджує дату народження, при отриманні / у курʼєра. Не сумується з акційними наборами, іншими знижками та самовивозом (-5%).'}
-                </p>
-                {isBirthdayChecked && birthdayEligibleSubtotal === 0 && (
-                  <p className="text-[10.5px] font-semibold text-amber-400 pt-0.5">
-                    {locale === 'pl'
-                      ? 'Wszystkie pozycje w koszyku to zestawy lub produkty promocyjne (rabat urodzinowy nalicza się na pozycje standardowe).'
-                      : 'Усі позиції в кошику вже є акційними (знижка на день народження діє тільки на стандартні позиції меню).'}
-                  </p>
+              <label
+                htmlFor="birthday-discount-checkbox"
+                className={cn(
+                  'flex items-start gap-2.5 p-2.5 sm:p-3 rounded-xl border transition-all cursor-pointer select-none',
+                  isBirthdayChecked
+                    ? 'bg-[#e50914]/15 border-[#e50914] shadow-sm shadow-[#e50914]/15'
+                    : 'bg-[#14141c] border-white/10 hover:border-white/20'
                 )}
-              </div>
-            </label>
+              >
+                <input
+                  id="birthday-discount-checkbox"
+                  type="checkbox"
+                  checked={isBirthdayChecked}
+                  onChange={(e) => setIsBirthdayChecked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#0d0d12] text-[#e50914] accent-[#e50914] cursor-pointer shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Cake className={cn('w-3.5 h-3.5 shrink-0', isBirthdayChecked ? 'text-[#ff4d58]' : 'text-zinc-400')} />
+                    <span className="text-xs sm:text-sm font-bold text-white leading-tight">
+                      {locale === 'pl'
+                        ? `Mam dziś urodziny (-${birthdayPromo.discountPercent || 10}%)`
+                        : `У мене сьогодні день народження (-${birthdayPromo.discountPercent || 10}%)`}
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] sm:text-[11px] text-zinc-400 leading-snug">
+                    {locale === 'pl'
+                      ? 'Rabat obowiązuje po okazaniu dokumentu potwierdzającego datę urodzenia przy odbiorze / u kuriera. Nie łączy się z zestawami promocyjnymi, innymi promocjami i rabatem za odbiór osobisty (-5%).'
+                      : 'Знижка діє за наявності документа, що підтверджує дату народження, при отриманні / у курʼєра. Не сумується з акційними наборами, іншими знижками та самовивозом (-5%).'}
+                  </p>
+                  {isBirthdayChecked && birthdayEligibleSubtotal === 0 && (
+                    <p className="text-[10.5px] font-semibold text-amber-400 pt-0.5">
+                      {locale === 'pl'
+                        ? 'Wszystkie pozycje w koszyku to zestawy lub produkty promocyjne (rabat urodzinowy nalicza się na pozycje standardowe).'
+                        : 'Усі позиції в кошику вже є акційними (знижка на день народження діє тільки на стандартні позиції меню).'}
+                    </p>
+                  )}
+                </div>
+              </label>
             )
           )}
 
@@ -1501,21 +1686,21 @@ export function CheckoutModal() {
                           ? (locale === 'pl' ? 'Obliczanie trasy OSRM...' : 'Розрахунок маршруту по карті...')
                           : isDeliveryOutOfRange
                             ? (locale === 'pl'
-                                ? `Poza strefą dostawy (~${distanceData?.distanceKm} km)`
-                                : `Поза зоною доставки (~${distanceData?.distanceKm} км)`)
-                          : distanceData
-                            ? (distanceData.precisionLevel === 'city'
+                              ? `Poza strefą dostawy (~${distanceData?.distanceKm} km)`
+                              : `Поза зоною доставки (~${distanceData?.distanceKm} км)`)
+                            : distanceData
+                              ? (distanceData.precisionLevel === 'city'
                                 ? (locale === 'pl'
-                                    ? `Centrum ${distanceData.cityName || 'miejscowości'}: ~${distanceData.distanceKm} km`
-                                    : `До центру ${distanceData.cityName || 'міста'}: ~${distanceData.distanceKm} км`)
+                                  ? `Centrum ${distanceData.cityName || 'miejscowości'}: ~${distanceData.distanceKm} km`
+                                  : `До центру ${distanceData.cityName || 'міста'}: ~${distanceData.distanceKm} км`)
                                 : distanceData.precisionLevel === 'street'
-                                ? (locale === 'pl'
+                                  ? (locale === 'pl'
                                     ? `Początek ul. ${distanceData.streetName || ''}: ~${distanceData.distanceKm} km`
                                     : `Початок вул. ${distanceData.streetName || ''}: ~${distanceData.distanceKm} км`)
-                                : (locale === 'pl'
+                                  : (locale === 'pl'
                                     ? `Dokładny adres (${distanceData.houseNumber || ''}): ~${distanceData.distanceKm} km`
                                     : `Точна адреса (буд. ${distanceData.houseNumber || ''}): ~${distanceData.distanceKm} км`))
-                            : (locale === 'pl' ? 'Dostawa za miasto' : 'Доставка за місто')}
+                              : (locale === 'pl' ? 'Dostawa za miasto' : 'Доставка за місто')}
                       </span>
                     </div>
 
@@ -1549,11 +1734,11 @@ export function CheckoutModal() {
                       <p className="text-[11px] text-red-200 leading-snug font-medium">
                         {distanceData?.cityNotFound
                           ? (locale === 'pl'
-                              ? 'Nie znaleziono podanej miejscowości w rejonie dostaw. Dostawa kurierem niemożliwa — dostępny wyłącznie odbiór osobisty w lokalu.'
-                              : 'Не вдалося знайти вказаний населений пункт на карті. Доставка курʼєром неможлива — доступний лише самовивіз із закладу.')
+                            ? 'Nie znaleziono podanej miejscowości w rejonie dostaw. Dostawa kurierem niemożliwa — dostępny wyłącznie odbiór osobisty w lokalu.'
+                            : 'Не вдалося знайти вказаний населений пункт на карті. Доставка курʼєром неможлива — доступний лише самовивіз із закладу.')
                           : (locale === 'pl'
-                              ? `Dostawa kurierem obowiązuje w promieniu do 10 km od lokalu (~${distanceData?.distanceKm} km). Dla tej miejscowości dostępny jest wyłącznie odbiór osobisty.`
-                              : `Доставка курʼєром діє в радіусі до 10 км від закладу (~${distanceData?.distanceKm} км). Для цього населеного пункту доступний лише самовивіз.`)}
+                            ? `Dostawa kurierem obowiązuje w promieniu do 10 km od lokalu (~${distanceData?.distanceKm} km). Dla tej miejscowości dostępny jest wyłącznie odbiór osobisty.`
+                            : `Доставка курʼєром діє в радіусі до 10 км від закладу (~${distanceData?.distanceKm} км). Для цього населеного пункту доступний лише самовивіз.`)}
                       </p>
                       <button
                         type="button"
@@ -1575,31 +1760,31 @@ export function CheckoutModal() {
                       </button>
                     </div>
                   ) : (
-                  <p className="text-[11px] text-zinc-300 leading-snug">
-                    {distanceData?.streetNotFoundOnMap
-                      ? (locale === 'pl'
+                    <p className="text-[11px] text-zinc-300 leading-snug">
+                      {distanceData?.streetNotFoundOnMap
+                        ? (locale === 'pl'
                           ? `Wyliczono trasę do centrum (${distanceData.cityName}): ~${distanceData.distanceKm} km (${effectiveSuburbDeliveryPrice} zł). Kurier dowiezie pod podany adres.`
                           : `Вартість розраховано до центру (${distanceData.cityName}): ~${distanceData.distanceKm} км (${effectiveSuburbDeliveryPrice} zł). Курʼєр доставить за вказаною адресою.`)
-                      : distanceData?.isFallback
-                      ? (locale === 'pl'
-                          ? 'Nie znaleziono dokładnie tej miejscowości na mapie. Wybierz miejscowość z listy podpowiedzi lub wpisz ulicę.'
-                          : 'Не вдалося точно знайти населений пункт на карті. Оберіть зі списку підказок або уточніть вулицю.')
-                      : distanceData
-                      ? (distanceData.precisionLevel === 'city'
+                        : distanceData?.isFallback
                           ? (locale === 'pl'
-                              ? `Wyliczono do centrum (${distanceData.cityName}). Wpisz ulicę oraz numer domu, aby doprecyzować trasę.`
-                              : `Розраховано до центру (${distanceData.cityName}). Вкажіть вулицю та номер будинку для точного розрахунку.`)
-                          : distanceData.precisionLevel === 'street'
-                          ? (locale === 'pl'
-                              ? `Wyliczono do początku ulicy. Wpisz numer domu dla ostatecznej wyceny.`
-                              : `Розраховано до початку вулиці. Вкажіть номер будинку для фінальної ціни.`)
-                          : (locale === 'pl'
-                              ? `Dokładna trasa pod wskazany dom (${storeSettings.suburb10kmFee} zł baza + ${suburbExtraKm} zł za dodatkowe km).`
-                              : `Точний маршрут за адресою (${storeSettings.suburb10kmFee} zł база + ${suburbExtraKm} zł за км понад 4.5 км).`))
-                      : (locale === 'pl'
-                          ? `Wpisz miejscowość poniżej — system natychmiast wyliczy dystans i cenę do centrum (od ${storeSettings.suburb10kmFee} zł + 1 zł/km).`
-                          : `Вкажіть населений пункт нижче — система одразу прорахує відстань і ціну до центру (від ${storeSettings.suburb10kmFee} zł + 1 zł/км).`)}
-                  </p>
+                            ? 'Nie znaleziono dokładnie tej miejscowości na mapie. Wybierz miejscowość z listy podpowiedzi lub wpisz ulicę.'
+                            : 'Не вдалося точно знайти населений пункт на карті. Оберіть зі списку підказок або уточніть вулицю.')
+                          : distanceData
+                            ? (distanceData.precisionLevel === 'city'
+                              ? (locale === 'pl'
+                                ? `Wyliczono do centrum (${distanceData.cityName}). Wpisz ulicę oraz numer domu, aby doprecyzować trasę.`
+                                : `Розраховано до центру (${distanceData.cityName}). Вкажіть вулицю та номер будинку для точного розрахунку.`)
+                              : distanceData.precisionLevel === 'street'
+                                ? (locale === 'pl'
+                                  ? `Wyliczono do początku ulicy. Wpisz numer domu dla ostatecznej wyceny.`
+                                  : `Розраховано до початку вулиці. Вкажіть номер будинку для фінальної ціни.`)
+                                : (locale === 'pl'
+                                  ? `Dokładna trasa pod wskazany dom (${storeSettings.suburb10kmFee} zł baza + ${suburbExtraKm} zł za dodatkowe km).`
+                                  : `Точний маршрут за адресою (${storeSettings.suburb10kmFee} zł база + ${suburbExtraKm} zł за км понад 4.5 км).`))
+                            : (locale === 'pl'
+                              ? `Wpisz miejscowość poniżej — system natychmiast wyliczy dystans i cenę do centrum (od ${storeSettings.suburb10kmFee} zł + 1 zł/km).`
+                              : `Вкажіть населений пункт нижче — система одразу прорахує відстань і ціну до центру (від ${storeSettings.suburb10kmFee} zł + 1 zł/км).`)}
+                    </p>
                   )}
                 </div>
               )}
@@ -1819,8 +2004,8 @@ export function CheckoutModal() {
                   clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
                 }}
                 className={`flex items-center justify-start gap-2.5 px-3 py-2.5 sm:p-3 border cursor-pointer transition-all select-none ${selectedPayment === 'blik_online' || selectedPayment === 'card_courier'
-                    ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
-                    : 'bg-[#171720] border-white/5 text-zinc-400 hover:text-white'
+                  ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
+                  : 'bg-[#171720] border-white/5 text-zinc-400 hover:text-white'
                   }`}
               >
                 <input
@@ -1839,8 +2024,8 @@ export function CheckoutModal() {
                   clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
                 }}
                 className={`flex items-center justify-start gap-2.5 px-3 py-2.5 sm:p-3 border cursor-pointer transition-all select-none ${selectedPayment === 'cash'
-                    ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
-                    : 'bg-[#171720] border-white/5 text-zinc-400 hover:text-white'
+                  ? 'bg-[#e50914]/15 border-[#e50914] text-white shadow-xs'
+                  : 'bg-[#171720] border-white/5 text-zinc-400 hover:text-white'
                   }`}
               >
                 <input
@@ -1924,17 +2109,22 @@ export function CheckoutModal() {
                 </span>
               </button>
 
-              {/* Опція 2: На обраний час */}
+              {/* Опція 2: На обрану дату / час (Календар) */}
               <button
                 type="button"
                 onClick={() => {
                   setValue('timingType', 'scheduled');
-                  if (bounds.isTodayCutoffPassed) {
-                    setScheduledDate('tomorrow');
-                    setValue('scheduledTime', bounds.tomorrowMinTimeString);
+                  if (isTodayUnavailable && bounds.firstFutureDateKey) {
+                    setScheduledDateKey(bounds.firstFutureDateKey);
+                    setIsCalendarExpanded(true);
+                    const fb = getFutureDateTimeBounds(bounds.firstFutureDateKey, prepWaitTimeMinutes, isPickup);
+                    setValue('scheduledTime', fb.minTime, { shouldValidate: true });
                   } else {
+                    if (!isFutureDateSelected) {
+                      setIsCalendarExpanded(false);
+                    }
                     if (!watch('scheduledTime')) {
-                      setValue('scheduledTime', bounds.todayMinTimeString);
+                      setValue('scheduledTime', activeTimeBounds.minTime, { shouldValidate: true });
                     }
                   }
                 }}
@@ -1951,21 +2141,45 @@ export function CheckoutModal() {
                 <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-white">
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
                   <span>
-                    {bounds.isTodayClosed || bounds.isTodayCutoffPassed
-                      ? (locale === 'pl' ? 'Zamówienie na jutro' : 'Замовлення на завтра')
-                      : (locale === 'pl' ? 'Na wybraną godzinę' : 'На обраний час')}
+                    {storeCalendar.onlyTodayMode
+                      ? (locale === 'pl' ? 'Na godzinę (dziś)' : 'На час (сьогодні)')
+                      : isTodayUnavailable
+                        ? (locale === 'pl' ? 'Wybierz datę (Kalendarz)' : 'Обрати дату (Календар)')
+                        : (locale === 'pl' ? 'Na godzinę / Inna data' : 'На час / Інша дата')}
                   </span>
                 </div>
                 <span className="text-[10px] text-zinc-400 mt-0.5">
-                  {bounds.isTodayClosed
-                    ? (locale === 'pl' ? 'Na jutro od 12:00' : 'На завтра з 12:00')
-                    : (locale === 'pl' ? 'Wcześniejsze zamówienie' : 'Попереднє замовлення')}
+                  {storeCalendar.onlyTodayMode
+                    ? (locale === 'pl' ? 'Tylko na dzisiaj' : 'Лише на сьогодні')
+                    : isTodayUnavailable && bounds.firstFutureDateKey
+                      ? `${formatScheduledDateLabel(bounds.firstFutureDateKey, locale)} ${locale === 'pl' ? 'od 12:00' : 'з 12:00'}`
+                      : (locale === 'pl' ? 'Kalendarz i z wyprzedzeniem' : 'Календар і передзамовлення')}
                 </span>
               </button>
             </div>
 
-            {/* Сповіщення про вихідний день (Понеділок) */}
-            {bounds.isTodayClosed ? (
+            {/* Сповіщення про закритий сьогоднішній день (примусово з адмінки або вихідний Понеділок) */}
+            {bounds.isAdminClosedToday ? (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs flex items-start gap-2.5 animate-in fade-in duration-200">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold text-rose-300">
+                    {locale === 'pl'
+                      ? 'Dzisiaj nie przyjmujemy zamówień online'
+                      : 'Сьогодні онлайн-замовлення не приймаються'}
+                  </p>
+                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                    {bounds.firstFutureDateKey
+                      ? (locale === 'pl'
+                        ? `Możesz wybrać inny dostępny dzień w kalendarzu (najbliższy: ${formatScheduledDateLabel(bounds.firstFutureDateKey, locale)}).`
+                        : `Ви можете обрати інший доступний день у календарі (найближчий: ${formatScheduledDateLabel(bounds.firstFutureDateKey, locale)}).`)
+                      : (locale === 'pl'
+                        ? 'Zapraszamy ponownie w najbliższy dzień roboczy!'
+                        : 'Чекаємо вас у найближчий робочий день!')}
+                  </p>
+                </div>
+              </div>
+            ) : bounds.isMondayClosedToday ? (
               <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs flex items-start gap-2.5 animate-in fade-in duration-200">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
                 <div className="space-y-0.5">
@@ -1975,9 +2189,13 @@ export function CheckoutModal() {
                       : 'Сьогодні заклад зачинено (Понеділок — вихідний день)'}
                   </p>
                   <p className="text-[11px] text-zinc-300 leading-relaxed">
-                    {locale === 'pl'
-                      ? 'W poniedziałki odpoczywamy. Przyjmujemy zamówienia na jutro (Wtorek) od 12:00!'
-                      : 'По понеділках заклад відпочиває. Приймаємо замовлення на завтра (Вівторок) з 12:00!'}
+                    {bounds.firstFutureDateKey
+                      ? (locale === 'pl'
+                        ? `W poniedziałki odpoczywamy. Wybierz dowolny dostępny dzień w kalendarzu (od ${formatScheduledDateLabel(bounds.firstFutureDateKey, locale)})!`
+                        : `По понеділках заклад відпочиває. Оберіть зручний день у календарі (з ${formatScheduledDateLabel(bounds.firstFutureDateKey, locale)})!`)
+                      : (locale === 'pl'
+                        ? 'W poniedziałki odpoczywamy. Zapraszamy jutro od 12:00!'
+                        : 'По понеділках заклад відпочиває. Чекаємо завтра з 12:00!')}
                   </p>
                 </div>
               </div>
@@ -1985,152 +2203,98 @@ export function CheckoutModal() {
               <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-300 text-xs flex items-center gap-2 animate-in fade-in duration-200">
                 <Clock className="w-4 h-4 shrink-0 text-amber-400" />
                 <span>
-                  {locale === 'pl'
-                    ? `Przyjmowanie zamówień na dzisiaj zakończone (do zamknięcia o ${bounds.todayClosingHour}:00 zostało mniej niż ${bounds.requiredWait} min). Możesz złożyć zamówienie na jutro!`
-                    : `Прийом замовлень на сьогодні завершено (до закриття о ${bounds.todayClosingHour}:00 залишилось менше ${bounds.requiredWait} хв). Ви можете оформити замовлення на завтра!`}
+                  {bounds.firstFutureDateKey
+                    ? (locale === 'pl'
+                      ? 'Przyjmowanie zamówień na dzisiaj zakończone. Możesz wybrać datę w kalendarzu!'
+                      : 'Прийом замовлень на сьогодні завершено. Ви можете обрати дату в календарі!')
+                    : (locale === 'pl'
+                      ? 'Przyjmowanie zamówień na dzisiaj zakończone.'
+                      : 'Прийом замовлень на сьогодні завершено.')}
                 </span>
               </div>
             )}
 
-            {/* Поле вводу часу при виборі "На обраний час" */}
+            {/* Вибір часу (завжди зверху) + згорнутий/розгорнутий календар вибору дати */}
             {selectedTiming === 'scheduled' && (
-              <div className="p-3 bg-[#13131c] border border-amber-500/30 rounded-xl space-y-2.5 animate-in fade-in duration-200">
-                {/* Перемикач дня: Сьогодні / Завтра */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/5">
-                  <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
-                    {locale === 'pl' ? 'Dzień realizacji:' : 'День замовлення:'}
-                  </span>
-                  <div className="flex items-center gap-1 bg-[#0a0a0f] p-0.5 rounded-lg border border-white/10">
-                    <button
-                      type="button"
-                      disabled={bounds.isTodayClosed || bounds.isTodayCutoffPassed}
-                      onClick={() => {
-                        if (bounds.isTodayClosed || bounds.isTodayCutoffPassed) return;
-                        setScheduledDate('today');
-                        setValue('scheduledTime', bounds.todayMinTimeString);
-                      }}
-                      className={cn(
-                        'px-2.5 py-1 text-xs font-bold rounded transition-all select-none',
-                        (bounds.isTodayClosed || bounds.isTodayCutoffPassed)
-                          ? 'opacity-40 text-zinc-500 cursor-not-allowed line-through'
-                          : scheduledDate === 'today'
-                            ? 'bg-[#e50914] text-white shadow-xs cursor-pointer'
-                            : 'text-zinc-400 hover:text-white cursor-pointer'
-                      )}
-                    >
-                      {locale === 'pl'
-                        ? bounds.isTodayClosed ? 'Dzisiaj (Nieczynne)' : 'Dzisiaj'
-                        : bounds.isTodayClosed ? 'Сьогодні (Вихідний)' : 'Сьогодні'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScheduledDate('tomorrow');
-                        setValue('scheduledTime', bounds.tomorrowMinTimeString);
-                      }}
-                      className={cn(
-                        'px-2.5 py-1 text-xs font-bold rounded transition-all cursor-pointer',
-                        scheduledDate === 'tomorrow'
-                          ? 'bg-[#e50914] text-white shadow-xs'
-                          : 'text-zinc-400 hover:text-white'
-                      )}
-                    >
-                      {locale === 'pl' ? 'Jutro' : 'Завтра'}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+              <div className="p-3 bg-[#13131c] border border-amber-500/30 rounded-xl space-y-3 animate-in fade-in duration-200">
+                {/* 1. Вибір години — одразу перед очима (особливо зручно з телефону) */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <label htmlFor="order-scheduled-time" className="text-xs sm:text-sm font-bold text-amber-300 flex items-center gap-1.5 self-start sm:self-center">
                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                     <span>
-                      {scheduledDate === 'tomorrow'
+                      {isFutureDateSelected
                         ? (isPickup
-                          ? (locale === 'pl' ? 'Godzina odbioru jutro:' : 'Час самовивозу на завтра:')
-                          : (locale === 'pl' ? 'Godzina dostawy jutro:' : 'Час доставки на завтра:'))
+                          ? (locale === 'pl' ? `Godzina odbioru — ${formatScheduledDateLabel(scheduledDateKey, locale)}:` : `Час самовивозу — ${formatScheduledDateLabel(scheduledDateKey, locale)}:`)
+                          : (locale === 'pl' ? `Godzina dostawy — ${formatScheduledDateLabel(scheduledDateKey, locale)}:` : `Час доставки — ${formatScheduledDateLabel(scheduledDateKey, locale)}:`))
                         : (isPickup
                           ? (locale === 'pl' ? 'Podaj godzinę odbioru:' : 'Вкажіть час самовивозу:')
                           : (locale === 'pl' ? 'Podaj godzinę dostawy:' : 'Вкажіть час доставки:'))}
                     </span>
                   </label>
                   {(() => {
-                    const minTime = scheduledDate === 'tomorrow'
-                      ? bounds.tomorrowMinTimeString
-                      : bounds.todayMinTimeString;
-                    const maxTime = scheduledDate === 'tomorrow'
-                      ? bounds.tomorrowMaxTimeString
-                      : bounds.todayMaxTimeString;
+                    const minTime = activeTimeBounds.minTime;
+                    const maxTime = activeTimeBounds.maxTime;
+                    const { ref: timeFieldRef, ...timeFieldRest } = register('scheduledTime', {
+                      required: selectedTiming === 'scheduled',
+                      onChange: (e) => {
+                        setValue('scheduledTime', e.target.value, { shouldValidate: true });
+                      },
+                      validate: (val) => {
+                        if (selectedTiming !== 'scheduled' || !val) return true;
+                        if (val < minTime) {
+                          if (isFutureDateSelected) {
+                            return locale === 'pl'
+                              ? `Najwcześniejsza godzina: ${minTime}`
+                              : `Найраніший час замовлення: ${minTime}`;
+                          }
+                          return locale === 'pl'
+                            ? `Minimalny czas to ${minTime} (min. ${bounds.requiredWait} min)`
+                            : `Мінімальний час: ${minTime} (не менше ${bounds.requiredWait} хв)`;
+                        }
+                        if (val > maxTime) {
+                          return locale === 'pl'
+                            ? `Lokal czynny do ${maxTime}`
+                            : `Заклад зачиняється о ${maxTime}`;
+                        }
+                        return true;
+                      },
+                    });
 
                     return (
-                      <div className="flex flex-col items-start sm:items-end gap-1">
-                        <div
+                      <div
+                        onClick={(e) => {
+                          const input = e.currentTarget.querySelector('input');
+                          if (input) {
+                            input.focus();
+                            try {
+                              (input as any).showPicker?.();
+                            } catch { }
+                          }
+                        }}
+                        className="w-full sm:w-36 relative cursor-pointer"
+                      >
+                        <input
+                          {...timeFieldRest}
+                          ref={timeFieldRef}
+                          key={`${scheduledDateKey}-${minTime}`}
+                          id="order-scheduled-time"
+                          type="time"
+                          min={minTime}
+                          max={maxTime}
+                          step="300"
+                          value={selectedScheduledTime || minTime}
+                          required={selectedTiming === 'scheduled'}
+                          onKeyDown={(e) => e.preventDefault()}
                           onClick={(e) => {
-                            const input = e.currentTarget.querySelector('input');
-                            if (input) {
-                              input.focus();
-                              try {
-                                (input as any).showPicker?.();
-                              } catch { }
-                            }
+                            try {
+                              (e.currentTarget as any).showPicker?.();
+                            } catch { }
                           }}
-                          className="w-full sm:w-36 relative cursor-pointer"
-                        >
-                          <input
-                            key={`${scheduledDate}-${minTime}`}
-                            id="order-scheduled-time"
-                            type="time"
-                            min={minTime}
-                            max={maxTime}
-                            step="300"
-                            value={selectedScheduledTime || minTime}
-                            required={selectedTiming === 'scheduled'}
-                            onKeyDown={(e) => e.preventDefault()}
-                            onClick={(e) => {
-                              try {
-                                (e.currentTarget as any).showPicker?.();
-                              } catch { }
-                            }}
-                            style={{
-                              clipPath: 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
-                            }}
-                            className="w-full bg-[#0a0a0f] border border-amber-500/40 text-white font-mono font-bold text-sm px-3 py-1.5 focus:border-amber-400 focus:outline-none cursor-pointer select-none"
-                            {...register('scheduledTime', {
-                              required: selectedTiming === 'scheduled',
-                              onChange: (e) => {
-                                setValue('scheduledTime', e.target.value, { shouldValidate: true });
-                              },
-                              validate: (val) => {
-                                if (selectedTiming !== 'scheduled' || !val) return true;
-                                if (val < minTime) {
-                                  if (scheduledDate === 'tomorrow') {
-                                    return locale === 'pl'
-                                      ? `Najwcześniejsza godzina: ${minTime}`
-                                      : `Найраніший час замовлення: ${minTime}`;
-                                  }
-                                  return locale === 'pl'
-                                    ? `Minimalny czas to ${minTime} (min. ${bounds.requiredWait} min)`
-                                    : `Мінімальний час: ${minTime} (не менше ${bounds.requiredWait} хв)`;
-                                }
-                                if (val > maxTime) {
-                                  return locale === 'pl'
-                                    ? `Lokal czynny do ${maxTime}`
-                                    : `Заклад зачиняється о ${maxTime}`;
-                                }
-                                return true;
-                              },
-                            })}
-                          />
-                        </div>
-                        <span className="text-[10px] text-zinc-500 font-mono">
-                          {scheduledDate === 'tomorrow'
-                            ? (locale === 'pl'
-                              ? `Jutro od ${minTime} do ${maxTime}`
-                              : `Завтра з ${minTime} до ${maxTime}`)
-                            : (locale === 'pl'
-                              ? `Najwcześniej: ${minTime}`
-                              : `Найраніше: ${minTime}`)}
-                        </span>
+                          style={{
+                            clipPath: 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
+                          }}
+                          className="w-full bg-[#0a0a0f] border border-amber-500/40 text-white font-mono font-bold text-sm px-3 py-1.5 focus:border-amber-400 focus:outline-none cursor-pointer select-none"
+                        />
                       </div>
                     );
                   })()}
@@ -2140,13 +2304,82 @@ export function CheckoutModal() {
                     {errors.scheduledTime.message}
                   </p>
                 )}
+
+                {/* 2. Рядок дати + кнопка розгортання календаря */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+                      {locale === 'pl' ? 'Data:' : 'Дата:'}
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-black">
+                      {formatScheduledDateLabel(scheduledDateKey, locale)}
+                    </span>
+                    {storeCalendar.onlyTodayMode && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
+                        {locale === 'pl' ? 'Tylko na dzisiaj' : 'Тільки на сьогодні'}
+                      </span>
+                    )}
+                  </div>
+
+                  {!storeCalendar.onlyTodayMode && (
+                    <button
+                      type="button"
+                      onClick={() => setIsCalendarExpanded((prev) => !prev)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer select-none',
+                        isCalendarExpanded
+                          ? 'bg-zinc-800/80 border-white/15 text-zinc-200 hover:bg-zinc-800'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+                      )}
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isCalendarExpanded
+                          ? (locale === 'pl' ? 'Ukryj kalendarz' : 'Сховати календар')
+                          : (locale === 'pl' ? 'Zmień datę' : 'Змінити дату')}
+                      </span>
+                      <ChevronDown className={cn('w-3.5 h-3.5 transition-transform duration-200', isCalendarExpanded && 'rotate-180')} />
+                    </button>
+                  )}
+                </div>
+
+                {/* 3. Інтерактивний календар (згорнутий за замовчуванням, коли сьогодні відкрито; розгорнутий — якщо сьогодні недоступно або натиснуто "Змінити дату") */}
+                {!storeCalendar.onlyTodayMode && isCalendarExpanded && (
+                  <div className="pt-1 animate-in fade-in duration-200">
+                    <StoreCalendarPicker
+                      mode="customer"
+                      locale={locale}
+                      config={storeCalendar}
+                      selectedDateKey={scheduledDateKey}
+                      isTodayCutoffPassed={bounds.isTodayCutoffPassed}
+                      isTodayPaused={effectiveOrdersMode === 'paused_today'}
+                      isStoreClosed={effectiveOrdersMode === 'closed'}
+                      onSelectDate={(nextDateKey) => {
+                        setScheduledDateKey(nextDateKey);
+                        const nextBounds =
+                          nextDateKey > bounds.todayKey
+                            ? getFutureDateTimeBounds(nextDateKey, prepWaitTimeMinutes, isPickup)
+                            : { minTime: bounds.todayMinTimeString, maxTime: bounds.todayMaxTimeString };
+                        setValue('scheduledTime', nextBounds.minTime, {
+                          shouldValidate: true,
+                          shouldDirty: true,
+                        });
+                      }}
+                    />
+                  </div>
+                )}
+
                 <p className="text-[10px] text-zinc-400">
-                  {scheduledDate === 'tomorrow'
+                  {isFutureDateSelected
                     ? (isPickup
-                      ? (locale === 'pl' ? 'Przygotujemy zamówienie na jutro na wskazaną godzinę.' : 'Ми приготуємо ваші роли завтра точно на вказаний час.')
-                      : (locale === 'pl' ? 'Kurier dowiezie zamówienie jutro na wskazaną godzinę.' : 'Курʼєр доставить замовлення завтра на обраний час.'))
+                      ? (locale === 'pl'
+                        ? `Przygotujemy Twoje zamówienie na ${formatScheduledDateLabel(scheduledDateKey, locale)} na wskazaną godzinę.`
+                        : `Ми приготуємо ваші роли на ${formatScheduledDateLabel(scheduledDateKey, locale)} точно на вказаний час.`)
+                      : (locale === 'pl'
+                        ? `Kurier dowiezie zamówienie na ${formatScheduledDateLabel(scheduledDateKey, locale)} na wskazaną godzinę.`
+                        : `Курʼєр доставить замовлення на ${formatScheduledDateLabel(scheduledDateKey, locale)} на обраний час.`))
                     : (isPickup
-                      ? (locale === 'pl' ? `Przygotujemy Twoje rolki точно na tę godzinę (minimum ${prepWaitTimeMinutes} min).` : `Ми приготуємо ваші роли точно на вказаний час (не менше ${prepWaitTimeMinutes} хв).`)
+                      ? (locale === 'pl' ? `Przygotujemy Twoje rolki dokładnie na tę godzinę (minimum ${prepWaitTimeMinutes} min).` : `Ми приготуємо ваші роли точно на вказаний час (не менше ${prepWaitTimeMinutes} хв).`)
                       : (locale === 'pl' ? `Kurier dowiezie zamówienie na wskazaną godzinę (minimum ${prepWaitTimeMinutes + 15} min).` : `Курʼєр доставить замовлення на обраний час (не менше ${prepWaitTimeMinutes + 15} хв).`))}
                 </p>
               </div>
@@ -2222,9 +2455,19 @@ export function CheckoutModal() {
             </div>
 
             {(() => {
-              const isBlockedByClosed = effectiveOrdersMode === 'closed';
-              const isBlockedByPause = effectiveOrdersMode === 'paused_today' && (scheduledDate !== 'tomorrow' || selectedTiming !== 'scheduled');
-              const isDisabled = isSubmitting || items.length === 0 || isBlockedByClosed || isBlockedByPause || isDeliveryOutOfRange || (bounds.isTodayCutoffPassed && selectedTiming === 'asap');
+              const isBlockedByClosed =
+                effectiveOrdersMode === 'closed' || (isTodayUnavailable && !bounds.firstFutureDateKey);
+              const isBlockedByPause =
+                effectiveOrdersMode === 'paused_today' && (!isFutureDateSelected || selectedTiming !== 'scheduled');
+              const isBlockedByInvalidDate =
+                selectedTiming === 'scheduled' ? !isSelectedDateValid : isTodayUnavailable;
+              const isDisabled =
+                isSubmitting ||
+                items.length === 0 ||
+                isBlockedByClosed ||
+                isBlockedByPause ||
+                isBlockedByInvalidDate ||
+                isDeliveryOutOfRange;
 
               return (
                 <button
@@ -2242,10 +2485,14 @@ export function CheckoutModal() {
                     <span>{locale === 'pl' ? 'Lokal zamknięty' : 'Заклад зачинено'}</span>
                   ) : isDeliveryOutOfRange ? (
                     <span>{locale === 'pl' ? 'Poza strefą (>10 km)' : 'Поза зоною (>10 км)'}</span>
-                  ) : isBlockedByPause ? (
-                    <span>{locale === 'pl' ? 'Tylko na jutro' : 'Тільки на завтра'}</span>
-                  ) : effectiveOrdersMode === 'paused_today' && scheduledDate === 'tomorrow' ? (
-                    <span>{locale === 'pl' ? 'Złóż zamówienie na jutro' : 'Оформити на завтра'}</span>
+                  ) : isBlockedByPause || isBlockedByInvalidDate ? (
+                    <span>{locale === 'pl' ? 'Wybierz inną datę' : 'Оберіть іншу дату'}</span>
+                  ) : isFutureDateSelected && selectedTiming === 'scheduled' ? (
+                    <span>
+                      {locale === 'pl'
+                        ? `Zamawiam ${formatScheduledDateLabel(scheduledDateKey, locale)}`
+                        : `Замовити ${formatScheduledDateLabel(scheduledDateKey, locale)}`}
+                    </span>
                   ) : (
                     <span>{t.checkout.submitOrder}</span>
                   )}

@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import { Order, FirstOrderPromo, BirthdayPromo, EventCombosPromo, OrdersAcceptanceMode } from '@/types';
+import { Order, FirstOrderPromo, BirthdayPromo, EventCombosPromo, OrdersAcceptanceMode, StoreCalendarConfig } from '@/types';
+import { getWarsawDateParts } from '@/lib/storeCalendar';
 
 // Отримуємо змінні оточення для проєкту Maks Sushi на Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://czjqvocewhucknsrnese.supabase.co';
@@ -67,11 +68,26 @@ export async function notifyTelegramOrder(
   return false;
 }
 
+export interface OrderAntiSpamMeta {
+  hp?: string;
+  elapsedMs?: number;
+}
+
 /**
  * Зберігає оформлене замовлення через захищений серверний API (/api/orders/create)
  * із резервним fallback та локальною історією
  */
-export async function createOrder(order: Order): Promise<{ success: boolean; orderId: string; error?: string }> {
+export async function createOrder(
+  order: Order,
+  antiSpam?: OrderAntiSpamMeta
+): Promise<{
+  success: boolean;
+  orderId: string;
+  error?: string;
+  errorCode?: string;
+  silentDrop?: boolean;
+  duplicate?: boolean;
+}> {
   try {
     let savedToServer = false;
     let resolvedOrderId = order.id;
@@ -81,18 +97,31 @@ export async function createOrder(order: Order): Promise<{ success: boolean; ord
         const res = await fetch('/api/orders/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ order }),
+          body: JSON.stringify({ order, antiSpam }),
         });
 
-        if (res.ok) {
-          const data = await res.json().catch(() => ({}));
-          if (data?.success) {
-            savedToServer = true;
-            resolvedOrderId = data.orderId || order.id;
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && data?.success) {
+          // Тихе відхилення бота: не пишемо в localStorage і НЕ спамимо в Telegram
+          if (data?.silentDrop) {
+            return { success: true, orderId: order.id, silentDrop: true };
           }
+          // Анти-дубль за 30с: замовлення вже збережено й надіслано в Telegram
+          if (data?.duplicate) {
+            return { success: true, orderId: data.orderId || order.id, duplicate: true };
+          }
+          savedToServer = true;
+          resolvedOrderId = data.orderId || order.id;
+        } else if (res.status === 429 || res.status === 400 || res.status === 403) {
+          return {
+            success: false,
+            orderId: order.id,
+            error: data?.error || 'Order rejected',
+            errorCode: data?.errorCode || (res.status === 429 ? 'rateLimited' : 'invalidOrder'),
+          };
         } else if (res.status !== 503) {
-          const errData = await res.json().catch(() => ({}));
-          console.warn('Server order creation notice:', errData?.error || res.status);
+          console.warn('Server order creation notice:', data?.error || res.status);
         }
       } catch (e) {
         console.warn('Server /api/orders/create network notice:', e);
@@ -203,6 +232,7 @@ export interface SyncedStoreSettings {
   firstOrderPromo?: FirstOrderPromo;
   birthdayPromo?: BirthdayPromo;
   eventCombosPromo?: EventCombosPromo;
+  storeCalendar?: StoreCalendarConfig;
   giftPromo?: {
     enabled: boolean;
     minAmount: number;
@@ -234,11 +264,10 @@ export async function fetchStoreSettings(): Promise<SyncedStoreSettings | null> 
       (settings.isOrdersPaused && !settings.ordersAcceptanceMode);
 
     if (isPausedToday) {
-      const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
-      const day = now.getDay();
-      const closingHour = (day === 5 || day === 6) ? 22 : 21;
-      const isPastClosing = now.getHours() >= closingHour;
+      const warsaw = getWarsawDateParts();
+      const todayStr = warsaw.dateKey;
+      const closingHour = (warsaw.weekday === 5 || warsaw.weekday === 6) ? 22 : 21;
+      const isPastClosing = warsaw.hours >= closingHour;
       const isNextDay = Boolean(settings.pausedAtDate && settings.pausedAtDate !== todayStr);
 
       if (isPastClosing || isNextDay) {
@@ -281,7 +310,7 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
 
     if (settings.ordersAcceptanceMode === 'paused_today') {
       updates.isOrdersPaused = true;
-      updates.pausedAtDate = new Date().toISOString().slice(0, 10);
+      updates.pausedAtDate = getWarsawDateParts().dateKey;
     } else if (settings.ordersAcceptanceMode === 'closed') {
       updates.isOrdersPaused = true;
       updates.pausedAtDate = undefined; // Повне закриття не прив'язується до дати і не скидається автоматично
@@ -290,7 +319,7 @@ export async function saveStoreSettings(settings: Partial<SyncedStoreSettings>):
       updates.pausedAtDate = undefined;
     } else if (settings.isOrdersPaused === true) {
       updates.ordersAcceptanceMode = updates.ordersAcceptanceMode || 'paused_today';
-      updates.pausedAtDate = new Date().toISOString().slice(0, 10);
+      updates.pausedAtDate = getWarsawDateParts().dateKey;
     } else if (settings.isOrdersPaused === false) {
       updates.ordersAcceptanceMode = 'open';
       updates.pausedAtDate = undefined;

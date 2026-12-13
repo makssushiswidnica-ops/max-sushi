@@ -7,6 +7,7 @@ import { Drawer } from '@/components/ui/Drawer';
 import { CartItem } from '@/components/cart/CartItem';
 import { useCartStore } from '@/store/useCartStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { getFirstAvailableFutureDateKey, isTodayClosedByCalendar, normalizeStoreCalendar } from '@/lib/storeCalendar';
 import { useCustomerStore } from '@/store/useCustomerStore';
 import { FirstOrderCouponCard } from '@/components/cart/FirstOrderCouponCard';
 import { useI18n } from '@/lib/i18nContext';
@@ -46,6 +47,12 @@ export function CartDrawer() {
   const cityFreeThreshold = useSettingsStore((s) => s.cityFreeThreshold);
   const isOrdersPaused = useSettingsStore((s) => s.isOrdersPaused);
   const ordersAcceptanceMode = useSettingsStore((s) => s.ordersAcceptanceMode);
+  const rawStoreCalendar = useSettingsStore((s) => s.storeCalendar);
+  const storeCalendar = normalizeStoreCalendar(rawStoreCalendar);
+  const { isAdminClosedToday } = isTodayClosedByCalendar(storeCalendar);
+  const firstFutureDateKey = getFirstAvailableFutureDateKey(storeCalendar, {
+    isStoreClosed: ordersAcceptanceMode === 'closed',
+  });
   const effectiveOrdersMode = ordersAcceptanceMode || (isOrdersPaused ? 'paused_today' : 'open');
   const customer = useCustomerStore((s) => s.customer);
   const isFirstOrderEligible = useCustomerStore((s) => s.isFirstOrderEligible);
@@ -595,42 +602,52 @@ export function CartDrawer() {
                   </a>
                 </div>
               </div>
-            ) : effectiveOrdersMode === 'paused_today' ? (
+            ) : (effectiveOrdersMode === 'paused_today' || isAdminClosedToday) ? (
               <div className="w-full p-3.5 rounded-xl bg-red-950/40 border border-red-500/40 text-center space-y-2.5 shadow-lg shadow-black/80">
                 <div className="flex items-center justify-center gap-1.5 text-xs sm:text-sm font-black text-red-400 uppercase tracking-wide">
                   <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
-                  <span>{locale === 'pl' ? 'Kuchnia jest przeciążona' : 'Кухня перевантажена'}</span>
+                  <span>
+                    {isAdminClosedToday
+                      ? (locale === 'pl' ? 'Dzisiaj lokal nieczynny' : 'Сьогодні заклад не працює')
+                      : (locale === 'pl' ? 'Kuchnia jest przeciążona' : 'Кухня перевантажена')}
+                  </span>
                 </div>
                 <p className="text-[11px] text-zinc-300 leading-snug">
-                  {locale === 'pl'
-                    ? 'Przyjmowanie zamówień online na dzisiaj zostało wstrzymane. Możesz jednak złożyć zamówienie na jutro!'
-                    : 'Прийом онлайн-замовлень на сьогодні призупинено. Але ви можете оформити замовлення на завтра!'}
+                  {firstFutureDateKey
+                    ? (locale === 'pl'
+                        ? 'Przyjmowanie zamówień online na dzisiaj jest niedostępne. Możesz wybrać inny dostępny dzień w kalendarzu!'
+                        : 'Прийом онлайн-замовлень на сьогодні недоступний. Але ви можете обрати іншу дату в календарі!')
+                    : (locale === 'pl'
+                        ? 'Przyjmowanie zamówień online na dzisiaj zostało wstrzymane. Zapraszamy w najbliższy dzień roboczy!'
+                        : 'Прийом онлайн-замовлень на сьогодні призупинено. Чекаємо вас у найближчий робочий день!')}
                 </p>
 
                 <div className="flex flex-col gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isChopsticksSelected) {
-                        setChopsticksError(true);
-                        chopsticksSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        return;
-                      }
-                      setOpen(false);
-                      setIsCheckoutOpen(true);
-                      setTimeout(() => {
-                        window.dispatchEvent(new CustomEvent('set-checkout-order-tomorrow'));
-                      }, 50);
-                    }}
-                    style={{
-                      clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
-                    }}
-                    className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:brightness-110 text-black font-black text-xs sm:text-sm shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all cursor-pointer select-none"
-                  >
-                    <Clock className="w-4 h-4 text-black shrink-0" />
-                    <span>{locale === 'pl' ? 'Złóż zamówienie na jutro' : 'Оформити замовлення на завтра'}</span>
-                    <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
-                  </button>
+                  {firstFutureDateKey && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isChopsticksSelected) {
+                          setChopsticksError(true);
+                          chopsticksSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          return;
+                        }
+                        setOpen(false);
+                        setIsCheckoutOpen(true);
+                        setTimeout(() => {
+                          window.dispatchEvent(new CustomEvent('set-checkout-order-tomorrow'));
+                        }, 50);
+                      }}
+                      style={{
+                        clipPath: 'polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)',
+                      }}
+                      className="w-full flex items-center justify-center gap-2 py-2.5 px-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:brightness-110 text-black font-black text-xs sm:text-sm shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all cursor-pointer select-none"
+                    >
+                      <Clock className="w-4 h-4 text-black shrink-0" />
+                      <span>{locale === 'pl' ? 'Wybierz inną datę w kalendarzu' : 'Обрати іншу дату в календарі'}</span>
+                      <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
+                  )}
 
                   <a
                     href={`tel:${brandTheme.contacts.phoneRaw}`}

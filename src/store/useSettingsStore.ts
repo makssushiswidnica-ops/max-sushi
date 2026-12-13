@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { StoreSettings, DeliveryZoneId, EventCombosPromo } from '@/types';
+import { DEFAULT_STORE_CALENDAR } from '@/lib/storeCalendar';
 
 export const DEFAULT_EVENT_COMBOS_PROMO: EventCombosPromo = {
   enabled: true,
@@ -43,6 +44,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   suburb10kmFee: 9,       // За місто базова ставка (від 9 zł)
   isOrdersPaused: false,  // Прийом замовлень онлайн (активний / зупинено)
   ordersAcceptanceMode: 'open', // 'open' | 'paused_today' | 'closed'
+  storeCalendar: DEFAULT_STORE_CALENDAR,
   giftPromo: {
     enabled: true,
     minAmount: 150,       // Подарунок від 150 zł

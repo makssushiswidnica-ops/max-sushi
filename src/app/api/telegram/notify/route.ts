@@ -3,6 +3,7 @@ import { Order, getSauceChoiceLabel } from '@/types';
 import { products as defaultProducts } from '@/lib/mockData';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { getServerAdminSupabase } from '@/lib/serverSupabase';
+import { formatScheduledDateLabel, isDateKey, getWarsawDateParts } from '@/lib/storeCalendar';
 
 // Захист від спаму та повторної відправки одного й того ж замовлення
 const notifiedOrdersCache = new Map<string, number>();
@@ -93,11 +94,20 @@ function formatTelegramOrderMessage(order: Order): string {
     addressBlock = `📍 <b>Адреса:</b> ${escapeHtml(fullAddr)}\n🗺 <a href="${mapsUrl}">Відкрити на Google Maps</a>\n`;
   }
 
-  // Час замовлення
+  // Час замовлення (підтримує Сьогодні, Завтра та конкретну дату YYYY-MM-DD із календаря передзамовлень)
   let timingText = '⚡ Якнайшвидше (ASAP)';
   if (order.timingType === 'scheduled' && order.scheduledTime) {
-    const dayLabel = order.scheduledDate === 'tomorrow' ? 'ЗАВТРА' : 'Сьогодні';
-    timingText = `🕒 <b>На час: ${escapeHtml(order.scheduledTime)} (${dayLabel})</b>`;
+    const rawSchedDate = order.scheduledDate;
+    const todayKey = getWarsawDateParts().dateKey;
+    if (isDateKey(rawSchedDate) && rawSchedDate > todayKey) {
+      const dateBadge = formatScheduledDateLabel(rawSchedDate, 'uk');
+      const timeOnlyMatch = String(order.scheduledTime).match(/(\d{1,2}:\d{2})/);
+      const displayTime = timeOnlyMatch ? `${dateBadge}, ${timeOnlyMatch[1]}` : order.scheduledTime;
+      timingText = `📅 <b>ПЕРЕДЗАМОВЛЕННЯ: ${escapeHtml(displayTime)}</b>`;
+    } else {
+      const dayLabel = rawSchedDate === 'tomorrow' ? 'ЗАВТРА' : 'Сьогодні';
+      timingText = `🕒 <b>На час: ${escapeHtml(order.scheduledTime)} (${dayLabel})</b>`;
+    }
   }
 
   // Спосіб оплати
@@ -379,9 +389,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, skipped: 'Order already notified' });
     }
 
-    // 3. Перевірка наявності замовлення в базі Supabase з кількома спробами (захист від затримки реплікації)
+    // 3. Перевірка наявності замовлення в базі Supabase з кількома спробами (захист від прямого спаму фейкових замовлень у Telegram)
     if (isSupabaseConfigured) {
-      const dbClient = getServerAdminSupabase() || supabase;
+      const adminDb = getServerAdminSupabase();
+      const dbClient = adminDb || supabase;
       let dbOrder = null;
       for (let attempt = 1; attempt <= 3; attempt++) {
         const { data: foundOrder } = await dbClient
@@ -399,10 +410,12 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Якщо замовлення ще не видно в базі через затримку, але це валідне замовлення клієнта —
-      // все одно відправляємо в Telegram, щоб кухня НЕ пропустила замовлення!
-      if (!dbOrder) {
-        console.warn(`Order ${orderIdStr} not yet confirmed in DB, proceeding with notification`);
+      // Якщо серверний ключ налаштовано, а замовлення НЕ знайдено в базі — блокуємо фейковий спам у Telegram
+      if (!dbOrder && adminDb) {
+        return NextResponse.json(
+          { ok: false, error: 'Order not verified in database' },
+          { status: 403 }
+        );
       }
     }
 

@@ -191,6 +191,15 @@ export interface EventCombosPromo {
 
 export type OrdersAcceptanceMode = 'open' | 'paused_today' | 'closed';
 
+export interface StoreCalendarConfig {
+  /** Забороняє будь-які замовлення на майбутні дати (приймаємо лише на сьогодні) */
+  onlyTodayMode: boolean;
+  /** Дати (YYYY-MM-DD), на які заклад примусово не приймає онлайн-замовлення */
+  closedDates: string[];
+  /** Дати (YYYY-MM-DD), на які відкрито передзамовлення наперед (напр. 24.12, 14.02, 08.03) */
+  preorderDates: string[];
+}
+
 export interface StoreSettings {
   cityFreeThreshold: number;
   cityStandardFee: number;
@@ -198,6 +207,7 @@ export interface StoreSettings {
   suburb5kmFee?: number;
   isOrdersPaused?: boolean;
   ordersAcceptanceMode?: OrdersAcceptanceMode;
+  storeCalendar?: StoreCalendarConfig;
   giftPromo: {
     enabled: boolean;
     minAmount: number;
@@ -233,8 +243,8 @@ export interface CheckoutFormData {
   changeFrom?: string; // решта з купюри
   personsCount: number;
   timingType?: OrderTimingType;
-  scheduledDate?: 'today' | 'tomorrow';
-  scheduledTime?: string; // e.g. "18:30" or ISO
+  scheduledDate?: 'today' | 'tomorrow' | string;
+  scheduledTime?: string; // e.g. "18:30" or "24.12 (czw.), 18:00"
 }
 
 export interface Order extends CheckoutFormData {

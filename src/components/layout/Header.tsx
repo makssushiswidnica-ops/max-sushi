@@ -191,6 +191,9 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
         if (synced.eventCombosPromo) {
           settingsUpdates.eventCombosPromo = synced.eventCombosPromo;
         }
+        if (synced.storeCalendar) {
+          settingsUpdates.storeCalendar = synced.storeCalendar;
+        }
         if (synced.giftPromo) {
           settingsUpdates.giftPromo = synced.giftPromo;
         }
@@ -246,6 +249,9 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
                 }
                 if (parsed.eventCombosPromo) {
                   settingsUpdates.eventCombosPromo = parsed.eventCombosPromo;
+                }
+                if (parsed.storeCalendar) {
+                  settingsUpdates.storeCalendar = parsed.storeCalendar;
                 }
                 if (parsed.giftPromo) {
                   settingsUpdates.giftPromo = parsed.giftPromo;

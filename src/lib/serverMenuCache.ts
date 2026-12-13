@@ -5,6 +5,7 @@ import {
   normalizeMenuRows,
 } from '@/lib/menuService';
 import { SyncedStoreSettings } from '@/lib/supabase';
+import { getWarsawDateParts } from '@/lib/storeCalendar';
 import { categories as defaultCategories, products as defaultProducts } from '@/lib/mockData';
 
 const SUPABASE_URL =
@@ -101,11 +102,10 @@ export async function getCachedStoreSettings(): Promise<SyncedStoreSettings | nu
       (settings.isOrdersPaused && !settings.ordersAcceptanceMode);
 
     if (isPausedToday) {
-      const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
-      const day = now.getDay();
-      const closingHour = day === 5 || day === 6 ? 22 : 21;
-      const isPastClosing = now.getHours() >= closingHour;
+      const warsaw = getWarsawDateParts();
+      const todayStr = warsaw.dateKey;
+      const closingHour = warsaw.weekday === 5 || warsaw.weekday === 6 ? 22 : 21;
+      const isPastClosing = warsaw.hours >= closingHour;
       const isNextDay = Boolean(settings.pausedAtDate && settings.pausedAtDate !== todayStr);
 
       if (isPastClosing || isNextDay) {

@@ -89,7 +89,17 @@ import {
   PromoComboItem,
   EventCombosPromo,
   OrdersAcceptanceMode,
+  StoreCalendarConfig,
 } from '@/types';
+import {
+  DEFAULT_STORE_CALENDAR,
+  addDaysToDateKey,
+  getWarsawDateParts,
+  isDateKey,
+  normalizeStoreCalendar,
+  formatScheduledDateLabel,
+} from '@/lib/storeCalendar';
+import { StoreCalendarPicker } from '@/components/ui/StoreCalendarPicker';
 import { DEFAULT_PRODUCT_ALLERGENS } from '@/lib/allergenData';
 import { ProductBadge } from '@/components/menu/ProductBadge';
 import { getProductZoom, ZOOM_PRESETS } from '@/lib/imageZoom';
@@ -134,8 +144,8 @@ export interface AdminOrder {
   personsCount?: number;
   timing_type?: 'asap' | 'scheduled';
   timingType?: 'asap' | 'scheduled';
-  scheduled_date?: 'today' | 'tomorrow';
-  scheduledDate?: 'today' | 'tomorrow';
+  scheduled_date?: 'today' | 'tomorrow' | string;
+  scheduledDate?: 'today' | 'tomorrow' | string;
   scheduled_time?: string;
   scheduledTime?: string;
   items: Array<{
@@ -250,6 +260,8 @@ export default function AdminPage() {
   const activeTabRef = useRef<AdminTab>(activeTab);
   const isMktEventExpandedRef = useRef<boolean>(false);
   const hasUnsavedMktEventChangesRef = useRef<boolean>(false);
+  const isMktCalendarExpandedRef = useRef<boolean>(false);
+  const hasUnsavedMktCalendarChangesRef = useRef<boolean>(false);
 
   // Час очікування приготування / доставки від закладу (глобальний через store)
   const prepWaitTimeMinutes = useCartStore((s) => s.prepWaitTimeMinutes);
@@ -405,6 +417,12 @@ export default function AdminPage() {
     storeSettings.eventCombosPromo?.combos?.length
       ? storeSettings.eventCombosPromo.combos
       : DEFAULT_EVENT_COMBOS_PROMO.combos
+  );
+
+  // Календар роботи закладу, закритих днів та передзамовлень
+  const [isMktCalendarExpanded, setIsMktCalendarExpanded] = useState<boolean>(false);
+  const [mktStoreCalendar, setMktStoreCalendar] = useState<StoreCalendarConfig>(() =>
+    normalizeStoreCalendar(storeSettings.storeCalendar || DEFAULT_STORE_CALENDAR)
   );
 
   const [mktSoundEnabled, setMktSoundEnabled] = useState<boolean>(storeSettings.soundNotificationsEnabled);
@@ -899,6 +917,8 @@ export default function AdminPage() {
     const isEditingMarketing = activeTabRef.current === 'marketing';
     const isEditingEventCombos =
       isMktEventExpandedRef.current || hasUnsavedMktEventChangesRef.current;
+    const isEditingCalendar =
+      isMktCalendarExpandedRef.current || hasUnsavedMktCalendarChangesRef.current;
 
     if (typeof parsed.isOrdersPaused === 'boolean') {
       updateSettings({ isOrdersPaused: parsed.isOrdersPaused });
@@ -948,6 +968,13 @@ export default function AdminPage() {
         if (Array.isArray(parsed.eventCombosPromo.combos) && parsed.eventCombosPromo.combos.length > 0) {
           setMktEventCombos(parsed.eventCombosPromo.combos);
         }
+      }
+    }
+    if (parsed.storeCalendar) {
+      const cleanCal = normalizeStoreCalendar(parsed.storeCalendar);
+      updateSettings({ storeCalendar: cleanCal });
+      if (!isEditingCalendar) {
+        setMktStoreCalendar(cleanCal);
       }
     }
   };
@@ -1077,28 +1104,50 @@ export default function AdminPage() {
 
     try {
       if (isSupabaseConfigured) {
-        const ordersPromise = queryOrdersWithColumns((cols) =>
+        // 1) Усі активні замовлення та передзамовлення (до 200) — щоб передзамовлення на свята, зроблені за 2 тижні,
+        //    НІКОЛИ не витіснялися лімітом 50 доставлених замовлень!
+        const activeOrdersPromise = queryOrdersWithColumns((cols) =>
           supabase
             .from('orders')
             .select(cols)
             .neq('id', '__settings__')
-            .or(`created_at.gte.${cutoffIso},status.in.(pending,confirmed,preparing,in_delivery)`)
+            .in('status', ['pending', 'confirmed', 'preparing', 'in_delivery'])
+            .order('created_at', { ascending: false })
+            .limit(200)
+        );
+        // 2) Останні завершені/скасовані замовлення за 48 годин (макс. 50 для економії Egress)
+        const recentClosedPromise = queryOrdersWithColumns((cols) =>
+          supabase
+            .from('orders')
+            .select(cols)
+            .neq('id', '__settings__')
+            .in('status', ['delivered', 'cancelled'])
+            .gte('created_at', cutoffIso)
             .order('created_at', { ascending: false })
             .limit(ORDERS_PAGE_LIMIT)
         );
 
         const settingsPromise = shouldSyncSettings ? syncAdminStoreSettings() : Promise.resolve();
-        const [{ data, error }] = await Promise.all([ordersPromise, settingsPromise]);
+        const [activeRes, recentClosedRes] = await Promise.all([
+          activeOrdersPromise,
+          recentClosedPromise,
+          settingsPromise,
+        ]);
 
-        if (error) {
-          console.warn('Supabase fetch orders notice:', error.message);
-          if (error.code === '42501' || error.message?.includes('policy') || error.message?.includes('security')) {
+        const primaryError = activeRes.error || recentClosedRes.error;
+        if (primaryError) {
+          console.warn('Supabase fetch orders notice:', primaryError.message);
+          if (primaryError.code === '42501' || primaryError.message?.includes('policy') || primaryError.message?.includes('security')) {
             rlsIssue = true;
           }
-        } else if (data) {
-          loadedRecent = data
-            .filter((d: any) => d.id !== '__settings__')
-            .map((d: any) => mapOrderRow(d, localAcceptedMap));
+        } else {
+          const combinedMap = new Map<string, AdminOrder>();
+          for (const raw of [...(activeRes.data || []), ...(recentClosedRes.data || [])]) {
+            if (!raw || raw.id === '__settings__') continue;
+            const mapped = mapOrderRow(raw, localAcceptedMap);
+            combinedMap.set(mapped.id, mapped);
+          }
+          loadedRecent = Array.from(combinedMap.values());
 
           if (cutoffMs < loadedHistorySinceRef.current) {
             loadedHistorySinceRef.current = cutoffMs;
@@ -1461,7 +1510,7 @@ export default function AdminPage() {
     );
   };
 
-  // Форматування запланованого часу замовлення у конкретну дату (наприклад "1.11, 13:00") замість абстрактного "Jutro"
+  // Форматування запланованого часу замовлення у конкретну дату (наприклад "24.12, 18:00")
   const formatScheduledBadgeTime = (order: AdminOrder): string => {
     const scheduled = order.scheduled_time || order.scheduledTime;
     if (!scheduled) return '';
@@ -1470,9 +1519,15 @@ export default function AdminPage() {
     if (!timeMatch) return scheduled;
 
     const timeStr = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2].padStart(2, '0')}`;
+    const rawSchedDate = order.scheduled_date || order.scheduledDate;
+
+    if (isDateKey(rawSchedDate)) {
+      const [, m, d] = rawSchedDate.split('-');
+      return `${Number(d)}.${m}, ${timeStr}`;
+    }
+
     const isTomorrow =
-      order.scheduled_date === 'tomorrow' ||
-      order.scheduledDate === 'tomorrow' ||
+      rawSchedDate === 'tomorrow' ||
       /завтра|jutro|tomorrow/i.test(scheduled);
 
     const targetDate = new Date(order.created_at);
@@ -1827,13 +1882,20 @@ export default function AdminPage() {
         const scheduled = o.scheduled_time || o.scheduledTime;
         const isScheduled = (o.timing_type === 'scheduled' || o.timingType === 'scheduled') && Boolean(scheduled);
         if (isScheduled && scheduled) {
-          const isTomorrow = scheduled.toLowerCase().includes('завтра') ||
-            scheduled.toLowerCase().includes('jutro') ||
-            scheduled.toLowerCase().includes('tomorrow');
+          const rawSchedDate = o.scheduled_date || o.scheduledDate;
           const timeMatch = scheduled.match(/(\d{1,2}):(\d{2})/);
           if (timeMatch) {
             const hours = parseInt(timeMatch[1], 10);
             const mins = parseInt(timeMatch[2], 10);
+            if (isDateKey(rawSchedDate)) {
+              const [y, m, d] = rawSchedDate.split('-').map(Number);
+              return new Date(y, m - 1, d, hours, mins, 0, 0).getTime();
+            }
+            const isTomorrow =
+              rawSchedDate === 'tomorrow' ||
+              scheduled.toLowerCase().includes('завтра') ||
+              scheduled.toLowerCase().includes('jutro') ||
+              scheduled.toLowerCase().includes('tomorrow');
             const date = new Date(o.created_at);
             if (isTomorrow) {
               date.setDate(date.getDate() + 1);
@@ -1863,13 +1925,26 @@ export default function AdminPage() {
       if (!aIsScheduled && bIsScheduled) return -1; // ASAP спочатку!
       if (aIsScheduled && !bIsScheduled) return 1;
 
-      // Якщо обидва заплановані на час: спочатку сьогоднішні, потім завтрашні
+      // Якщо обидва заплановані на час: сортуємо за точною датою (YYYY-MM-DD) та часом (HH:MM), незалежно від мови клієнта
       if (aIsScheduled && bIsScheduled && aScheduled && bScheduled) {
-        const aIsTomorrow = aScheduled.toLowerCase().includes('завтра') || aScheduled.toLowerCase().includes('jutro');
-        const bIsTomorrow = bScheduled.toLowerCase().includes('завтра') || bScheduled.toLowerCase().includes('jutro');
-        if (!aIsTomorrow && bIsTomorrow) return -1;
-        if (aIsTomorrow && !bIsTomorrow) return 1;
-        return aScheduled.localeCompare(bScheduled);
+        const getSortKey = (o: AdminOrder, schedStr: string) => {
+          const rawDate = o.scheduled_date || o.scheduledDate;
+          let dateKey = '9999-99-99';
+          if (isDateKey(rawDate)) {
+            dateKey = rawDate;
+          } else {
+            const createdKey = getWarsawDateParts(new Date(o.created_at)).dateKey;
+            const isTmrw = rawDate === 'tomorrow' || /завтра|jutro|tomorrow/i.test(schedStr);
+            dateKey = isTmrw ? addDaysToDateKey(createdKey, 1) : createdKey;
+          }
+          const timeMatch = schedStr.match(/(\d{1,2}):(\d{2})/);
+          const timeKey = timeMatch
+            ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`
+            : '99:99';
+          return `${dateKey}T${timeKey}`;
+        };
+        const cmp = getSortKey(a, aScheduled).localeCompare(getSortKey(b, bScheduled));
+        if (cmp !== 0) return cmp;
       }
 
       // Інакше за часом створення (новіші вище)
@@ -2324,14 +2399,14 @@ export default function AdminPage() {
     // Захист від PostgreSQL TOAST: при UPDATE/INSERT, якщо payload.new не містить items або address — зберігаємо існуючі
     const merged: AdminOrder = existing
       ? {
-          ...existing,
-          ...mapped,
-          items: Array.isArray(rawNew.items) && rawNew.items.length > 0 ? mapped.items : existing.items,
-          address: rawNew.address !== undefined && rawNew.address !== null ? mapped.address : existing.address,
-          comment: rawNew.comment !== undefined ? mapped.comment : existing.comment,
-          accepted_at: rawNew.accepted_at || existing.accepted_at || mapped.accepted_at,
-          acceptedAt: rawNew.accepted_at || existing.acceptedAt || mapped.acceptedAt,
-        }
+        ...existing,
+        ...mapped,
+        items: Array.isArray(rawNew.items) && rawNew.items.length > 0 ? mapped.items : existing.items,
+        address: rawNew.address !== undefined && rawNew.address !== null ? mapped.address : existing.address,
+        comment: rawNew.comment !== undefined ? mapped.comment : existing.comment,
+        accepted_at: rawNew.accepted_at || existing.accepted_at || mapped.accepted_at,
+        acceptedAt: rawNew.accepted_at || existing.acceptedAt || mapped.acceptedAt,
+      }
       : mapped;
 
     const isBrandNew = eventType === 'INSERT' && !knownOrderIdsRef.current.has(changedId);
@@ -2381,17 +2456,29 @@ export default function AdminPage() {
       const cutoffMs = Date.now() - ORDERS_RECENT_WINDOW_HOURS * 60 * 60 * 1000;
       const cutoffIso = new Date(cutoffMs).toISOString();
 
-      const { data, error } = await supabase
-        .from('orders')
-        .select('id,status')
-        .neq('id', '__settings__')
-        .or(`created_at.gte.${cutoffIso},status.in.(pending,confirmed,preparing,in_delivery)`)
-        .order('created_at', { ascending: false })
-        .limit(ORDERS_PAGE_LIMIT);
+      const [activeMicroRes, closedMicroRes] = await Promise.all([
+        supabase
+          .from('orders')
+          .select('id,status')
+          .neq('id', '__settings__')
+          .in('status', ['pending', 'confirmed', 'preparing', 'in_delivery'])
+          .order('created_at', { ascending: false })
+          .limit(200),
+        supabase
+          .from('orders')
+          .select('id,status')
+          .neq('id', '__settings__')
+          .in('status', ['delivered', 'cancelled'])
+          .gte('created_at', cutoffIso)
+          .order('created_at', { ascending: false })
+          .limit(ORDERS_PAGE_LIMIT),
+      ]);
 
-      if (error || !data) return;
+      if (activeMicroRes.error || closedMicroRes.error) return;
 
-      const remoteRows = data.filter((r: any) => r.id && r.id !== '__settings__');
+      const remoteRows = [...(activeMicroRes.data || []), ...(closedMicroRes.data || [])].filter(
+        (r: any) => r.id && r.id !== '__settings__'
+      );
       const localMap = new Map(ordersRef.current.map((o) => [o.id, o]));
       const remoteIds = new Set(remoteRows.map((r: any) => String(r.id)));
       const changedIds: string[] = [];
@@ -2539,6 +2626,7 @@ export default function AdminPage() {
   useEffect(() => {
     activeTabRef.current = activeTab;
     isMktEventExpandedRef.current = isMktEventExpanded;
+    isMktCalendarExpandedRef.current = isMktCalendarExpanded;
     const isBusy =
       isModalOpen ||
       isAddCategoryModalOpen ||
@@ -2546,7 +2634,9 @@ export default function AdminPage() {
       isSavingProduct ||
       isBackupBusy ||
       isMktEventExpanded ||
-      hasUnsavedMktEventChangesRef.current;
+      isMktCalendarExpanded ||
+      hasUnsavedMktEventChangesRef.current ||
+      hasUnsavedMktCalendarChangesRef.current;
     isEditingBusyRef.current = isBusy;
 
     if (!isBusy && pendingVersionReloadRef.current && typeof window !== 'undefined') {
@@ -2561,6 +2651,7 @@ export default function AdminPage() {
     isSavingProduct,
     isBackupBusy,
     isMktEventExpanded,
+    isMktCalendarExpanded,
   ]);
 
   // Перевірка версії збірки (/api/version) раз на 7 хв для автооновлення «вічних вкладок» після деплою
@@ -5377,6 +5468,39 @@ export default function AdminPage() {
                     );
                   })()}
 
+                  {/* Швидкий перемикач режиму "Приймаємо тільки на сьогодні" (вимикає замовлення на завтра / майбутні дати) */}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const currentCal = normalizeStoreCalendar(storeSettings.storeCalendar || mktStoreCalendar);
+                      const nextCal: StoreCalendarConfig = {
+                        ...currentCal,
+                        onlyTodayMode: !currentCal.onlyTodayMode,
+                      };
+                      setMktStoreCalendar(nextCal);
+                      updateSettings({ storeCalendar: nextCal });
+                      await saveStoreSettings({ storeCalendar: nextCal });
+                      showToast(
+                        nextCal.onlyTodayMode
+                          ? 'Увімкнено: приймаємо замовлення ТІЛЬКИ на сьогодні!'
+                          : 'Вимкнено: календар майбутніх дат знову доступний'
+                      );
+                    }}
+                    style={{
+                      clipPath: 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
+                    }}
+                    title="Заборонити замовлення на завтра та майбутні дні — приймати лише на сьогодні"
+                    className={cn(
+                      'inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 border font-black text-[10px] sm:text-xs uppercase tracking-wider transition-all cursor-pointer shrink-0 select-none',
+                      storeSettings.storeCalendar?.onlyTodayMode
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow-sm shadow-sky-500/25'
+                        : 'bg-[#171724] hover:bg-[#202030] border-white/10 text-zinc-400 hover:text-zinc-200'
+                    )}
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Тільки сьогодні</span>
+                  </button>
+
                   {/* Кнопка перегляду скасованих замовлень (якщо є) */}
                   {cancelledOrdersCount > 0 && (
                     <button
@@ -5672,8 +5796,119 @@ export default function AdminPage() {
                 )}
               </div>
             ) : (
-              <div className="space-y-4">
-                {filteredOrders.map((order, idx) => renderOrderCard(order, idx, idx === 0 && orderStatusFilter === 'in_progress'))}
+              <div className="space-y-6">
+                {(() => {
+                  const shouldGroupPreorders =
+                    orderStatusFilter === 'pending' ||
+                    orderStatusFilter === 'in_progress' ||
+                    orderStatusFilter === 'in_delivery';
+
+                  if (!shouldGroupPreorders) {
+                    return (
+                      <div className="space-y-4">
+                        {filteredOrders.map((order, idx) => renderOrderCard(order, idx, false))}
+                      </div>
+                    );
+                  }
+
+                  const todayKey = getWarsawDateParts().dateKey;
+                  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+
+                  const getFutureDateKey = (order: AdminOrder): string | null => {
+                    const isScheduled =
+                      (order.timing_type === 'scheduled' || order.timingType === 'scheduled') &&
+                      Boolean(order.scheduled_time || order.scheduledTime);
+                    if (!isScheduled) return null;
+
+                    const rawDate = order.scheduled_date || order.scheduledDate;
+                    if (isDateKey(rawDate)) {
+                      return rawDate > todayKey ? rawDate : null;
+                    }
+                    if (
+                      rawDate === 'tomorrow' ||
+                      /завтра|jutro|tomorrow/i.test(order.scheduled_time || order.scheduledTime || '')
+                    ) {
+                      const createdKey = getWarsawDateParts(new Date(order.created_at)).dateKey;
+                      const resolvedTomorrow = addDaysToDateKey(createdKey, 1);
+                      return resolvedTomorrow > todayKey ? resolvedTomorrow : null;
+                    }
+                    return null;
+                  };
+
+                  const regularOrders: AdminOrder[] = [];
+                  const preordersByDate = new Map<string, AdminOrder[]>();
+
+                  for (const ord of filteredOrders) {
+                    const futureKey = getFutureDateKey(ord);
+                    if (futureKey) {
+                      const arr = preordersByDate.get(futureKey) || [];
+                      arr.push(ord);
+                      preordersByDate.set(futureKey, arr);
+                    } else {
+                      regularOrders.push(ord);
+                    }
+                  }
+
+                  const sortedPreorderGroups = Array.from(preordersByDate.entries()).sort(([a], [b]) =>
+                    a.localeCompare(b)
+                  );
+                  const totalPreorders = sortedPreorderGroups.reduce((sum, [, list]) => sum + list.length, 0);
+
+                  return (
+                    <>
+                      {/* Звичайні замовлення на сьогодні */}
+                      {regularOrders.length > 0 && (
+                        <div className="space-y-4">
+                          {regularOrders.map((order, idx) =>
+                            renderOrderCard(order, idx, idx === 0 && orderStatusFilter === 'in_progress')
+                          )}
+                        </div>
+                      )}
+
+                      {/* Окремий візуальний блок унизу: Передзамовлення, згруповані по датах */}
+                      {sortedPreorderGroups.length > 0 && (
+                        <div className={cn('space-y-4', regularOrders.length > 0 && 'pt-4 border-t border-amber-500/25')}>
+                          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                            <div className="flex items-center gap-2">
+                              <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
+                              <span className="text-xs sm:text-sm font-black text-amber-300 uppercase tracking-wider">
+                                Передзамовлення
+                              </span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-black">
+                              {totalPreorders}
+                            </span>
+                          </div>
+
+                          <div className="space-y-5">
+                            {sortedPreorderGroups.map(([dateKey, groupOrders]) => (
+                              <div key={`preorder-group-${dateKey}`} className="space-y-3">
+                                <div className="flex items-center gap-2 px-1">
+                                  <span className="px-2.5 py-1 rounded-lg bg-[#171724] border border-amber-400/40 text-amber-200 text-xs font-black tracking-wide">
+                                    {formatScheduledDateLabel(dateKey, 'uk')}
+                                  </span>
+                                  <span className="text-[11px] text-zinc-400 font-semibold">
+                                    {groupOrders.length}{' '}
+                                    {groupOrders.length === 1
+                                      ? 'замовлення'
+                                      : groupOrders.length < 5
+                                        ? 'замовлення'
+                                        : 'замовлень'}
+                                  </span>
+                                  <div className="flex-1 h-px bg-amber-500/15" />
+                                </div>
+
+                                <div className="space-y-3.5 pl-0 sm:pl-2.5 border-l-0 sm:border-l-2 border-amber-500/30">
+                                  {groupOrders.map((order, idx) => renderOrderCard(order, idx, false))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {orderStatusFilter === 'cancelled' && hasMoreOlderOrders && isSupabaseConfigured && (
                   <div className="pt-2 flex justify-center">
                     <button
@@ -6369,6 +6604,128 @@ export default function AdminPage() {
         {/* 4. РОЗДІЛ: МАРКЕТИНГ & ДОСТАВКА */}
         {activeTab === 'marketing' && (
           <div className="space-y-5 sm:space-y-6 w-full min-w-0 max-w-full">
+            {/* -1. КАЛЕНДАР РОБОТИ, ЗАКРИТИХ ДНІВ ТА ПЕРЕДЗАМОВЛЕНЬ */}
+            <div className="bg-[#0f0f17] border border-sky-500/35 rounded-2xl p-4 sm:p-6 space-y-5 shadow-[0_10px_35px_rgba(14,165,233,0.08)]">
+              <div
+                className={cn(
+                  'flex flex-col sm:flex-row sm:items-center justify-between gap-3',
+                  isMktCalendarExpanded && 'pb-3.5 border-b border-white/10'
+                )}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2.5">
+                    <Calendar className="w-5 h-5 text-sky-400 shrink-0" />
+                    <h3 className="text-sm sm:text-lg font-black text-white uppercase tracking-wider leading-tight">
+                      Календар роботи та передзамовлень
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    Керуйте вихідними та днями передзамовлень одним кліком — зміни зберігаються миттєво. Режим «Тільки на сьогодні» вимикає календар майбутніх дат і приймає замовлення лише на поточний день.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 self-start sm:self-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsMktCalendarExpanded((prev) => !prev)}
+                    style={{
+                      clipPath: 'polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)',
+                    }}
+                    className={cn(
+                      'order-2 sm:order-1 group flex items-center gap-2 px-3 py-1.5 border text-xs font-extrabold uppercase tracking-wider transition-all duration-200 cursor-pointer select-none active:scale-95',
+                      isMktCalendarExpanded
+                        ? 'bg-sky-500 border-sky-300 text-black shadow-md shadow-sky-500/30'
+                        : 'bg-gradient-to-r from-sky-500/15 via-[#131722] to-[#141422] hover:from-sky-500/25 border-sky-500/45 hover:border-sky-400 text-zinc-100'
+                    )}
+                  >
+                    <Calendar className={cn('w-3.5 h-3.5', isMktCalendarExpanded ? 'text-black' : 'text-sky-400')} />
+                    <span>{isMktCalendarExpanded ? 'Згорнути календар' : 'Налаштувати дні'}</span>
+                    {(mktStoreCalendar.closedDates.length + mktStoreCalendar.preorderDates.length) > 0 && (
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.2 rounded text-[10px] font-black',
+                          isMktCalendarExpanded
+                            ? 'bg-black/20 text-black'
+                            : 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
+                        )}
+                      >
+                        {mktStoreCalendar.closedDates.length + mktStoreCalendar.preorderDates.length}
+                      </span>
+                    )}
+                    <ChevronDown
+                      className={cn(
+                        'w-3.5 h-3.5 transition-transform duration-200',
+                        isMktCalendarExpanded ? 'text-black rotate-180' : 'text-sky-400'
+                      )}
+                    />
+                  </button>
+
+                  {/* Швидкий тумблер "Приймаємо тільки на сьогодні" */}
+                  <div className="order-1 sm:order-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={mktStoreCalendar.onlyTodayMode}
+                      onClick={async () => {
+                        const nextCal: StoreCalendarConfig = {
+                          ...normalizeStoreCalendar(mktStoreCalendar),
+                          onlyTodayMode: !mktStoreCalendar.onlyTodayMode,
+                        };
+                        setMktStoreCalendar(nextCal);
+                        updateSettings({ storeCalendar: nextCal });
+                        const ok = await saveStoreSettings({ storeCalendar: nextCal });
+                        if (ok) hasUnsavedMktCalendarChangesRef.current = false;
+                        showToast(
+                          nextCal.onlyTodayMode
+                            ? 'Увімкнено: приймаємо замовлення ТІЛЬКИ на сьогодні!'
+                            : 'Вимкнено: календар доступний для замовлень наперед'
+                        );
+                      }}
+                      className={cn(
+                        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full p-0.5 transition-colors duration-200 ease-in-out focus:outline-none border border-white/15',
+                        mktStoreCalendar.onlyTodayMode
+                          ? 'bg-sky-500 shadow-sm shadow-sky-500/40'
+                          : 'bg-zinc-700'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform duration-200 ease-in-out',
+                          mktStoreCalendar.onlyTodayMode ? 'translate-x-4' : 'translate-x-0'
+                        )}
+                      />
+                    </button>
+                    <span className="text-xs font-bold text-zinc-300 select-none">
+                      Тільки на сьогодні
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {isMktCalendarExpanded && (
+                <div className="w-full max-w-md mx-auto space-y-2.5">
+                  <StoreCalendarPicker
+                    mode="admin"
+                    locale="uk"
+                    config={mktStoreCalendar}
+                    onChangeConfig={async (next) => {
+                      const clean = normalizeStoreCalendar(next);
+                      setMktStoreCalendar(clean);
+                      updateSettings({ storeCalendar: clean });
+                      const ok = await saveStoreSettings({ storeCalendar: clean });
+                      if (ok) {
+                        hasUnsavedMktCalendarChangesRef.current = false;
+                        showToast('Календар збережено');
+                      }
+                    }}
+                  />
+                  <p className="text-[11px] text-zinc-400 text-center">
+                    Клік по даті додає позначку, повторний клік — знімає. Усі зміни одразу застосовуються на сайті.
+                  </p>
+                </div>
+              )}
+            </div>
+
             {/* 0. ГОЛОВНИЙ БЛОК: КОНСТРУКТОР АКЦІЙНИХ КОМБО-НАБОРІВ ДО ПОДІЙ (1+1 ... до 5) */}
             <div className="bg-[#0f0f17] border border-[#e50914]/35 rounded-2xl p-4 sm:p-6 space-y-5 shadow-[0_10px_35px_rgba(229,9,20,0.08)]">
               {/* Шапка конструктора + Кнопка згортання/розгортання + Тумблер ВКЛ / ВИКЛ */}

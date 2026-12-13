@@ -1,14 +1,14 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  X, 
-  Download, 
-  Share2, 
-  Printer, 
-  Check, 
-  FileText, 
-  Loader2, 
+import {
+  X,
+  Download,
+  Share2,
+  Printer,
+  Check,
+  FileText,
+  Loader2,
   Maximize2
 } from 'lucide-react';
 import { AdminOrder } from '@/app/admin/page';
@@ -41,7 +41,7 @@ export function ReceiptPreviewModal({
   products = [],
 }: ReceiptPreviewModalProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
-  
+
   const [settings, setSettings] = useState<ReceiptSettings>(DEFAULT_SETTINGS);
   const [isSaved, setIsSaved] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -60,7 +60,7 @@ export function ReceiptPreviewModal({
             fontSizePx: Number(parsed.fontSizePx) || DEFAULT_SETTINGS.fontSizePx,
           });
         }
-      } catch {}
+      } catch { }
     }
   }, [isOpen]);
 
@@ -69,22 +69,28 @@ export function ReceiptPreviewModal({
   const isPickup = order.delivery_method === 'pickup' || order.deliveryMethod === 'pickup';
   const scheduled = order.scheduled_time || order.scheduledTime;
   const isScheduled = (order.timing_type === 'scheduled' || order.timingType === 'scheduled') && Boolean(scheduled);
-  
+
   const formatScheduledBadgeTime = () => {
     if (!scheduled) return '';
     const timeMatch = scheduled.match(/(\d{1,2}):(\d{2})/);
     if (!timeMatch) return scheduled;
     const timeStr = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2].padStart(2, '0')}`;
+    const rawSchedDate = order.scheduled_date || order.scheduledDate;
+
+    if (rawSchedDate && /^\d{4}-\d{2}-\d{2}$/.test(rawSchedDate)) {
+      const [, m, d] = rawSchedDate.split('-');
+      return `${Number(d)}.${m}, ${timeStr}`;
+    }
+
     const isTomorrow =
-      order.scheduled_date === 'tomorrow' ||
-      order.scheduledDate === 'tomorrow' ||
+      rawSchedDate === 'tomorrow' ||
       /завтра|jutro|tomorrow/i.test(scheduled);
 
     const targetDate = new Date(order.created_at);
     if (isNaN(targetDate.getTime())) return scheduled;
     if (isTomorrow) targetDate.setDate(targetDate.getDate() + 1);
 
-    const dateStr = `${targetDate.getDate()}.${targetDate.getMonth() + 1}`;
+    const dateStr = `${targetDate.getDate()}.${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
     return `${dateStr}, ${timeStr}`;
   };
 
@@ -114,7 +120,7 @@ export function ReceiptPreviewModal({
       localStorage.setItem('max-sushi-receipt-settings', JSON.stringify(settings));
       setIsSaved(true);
       setTimeout(() => setIsSaved(false), 2500);
-    } catch {}
+    } catch { }
   };
 
   // Генерація PDF файлу (Blob)
@@ -128,7 +134,7 @@ export function ReceiptPreviewModal({
       const { default: jsPDF } = await import('jspdf');
 
       const el = receiptRef.current;
-      
+
       const canvas = await html2canvas(el, {
         scale: 2.5,
         backgroundColor: '#ffffff',
@@ -267,7 +273,7 @@ export function ReceiptPreviewModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div 
+      <div
         className="relative w-full max-w-2xl max-h-[95vh] bg-[#0d0d14] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-zinc-200"
         onClick={(e) => e.stopPropagation()}
       >
@@ -311,7 +317,7 @@ export function ReceiptPreviewModal({
           </div>
 
           {/* Паперовий чек (БЕЗ minWidth — вільно звужується до 40мм і розширюється до 80мм) */}
-          <div 
+          <div
             className="bg-white text-black shadow-2xl rounded-sm transition-all duration-100 overflow-hidden border border-zinc-400"
             style={{
               width: `${settings.widthMm}mm`,
@@ -340,7 +346,7 @@ export function ReceiptPreviewModal({
             </div>
 
             {/* Плашка часу */}
-            <div 
+            <div
               style={{
                 background: '#000',
                 color: '#fff',
@@ -487,7 +493,7 @@ export function ReceiptPreviewModal({
             ) : null}
 
             {/* Разом */}
-            <div 
+            <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
@@ -524,7 +530,7 @@ export function ReceiptPreviewModal({
 
         {/* 2. НИЖНЯ ЧАСТИНА: КОМПАКТНІ ПОВЗУНКИ (Ширина, Відступи, Шрифт, Пресети) */}
         <div className="p-3 sm:p-4 bg-[#11111a] space-y-2.5 overflow-y-auto shrink-0">
-          
+
           {/* Повзунок 1: Ширина стрічки (від 40мм до 80мм) */}
           <div className="space-y-1">
             <div className="flex items-center justify-between text-xs">
@@ -595,11 +601,10 @@ export function ReceiptPreviewModal({
                   key={p.width}
                   type="button"
                   onClick={() => setSettings((s) => ({ ...s, widthMm: p.width }))}
-                  className={`flex-1 py-1.5 px-2 rounded-lg border text-xs font-black transition-all cursor-pointer text-center ${
-                    isActive
+                  className={`flex-1 py-1.5 px-2 rounded-lg border text-xs font-black transition-all cursor-pointer text-center ${isActive
                       ? 'bg-rose-500/25 border-rose-500 text-white shadow-sm'
                       : 'bg-[#1b1b2a] border-white/10 text-zinc-300 hover:border-white/25 active:scale-95'
-                  }`}
+                    }`}
                 >
                   {p.label}
                 </button>
@@ -609,11 +614,10 @@ export function ReceiptPreviewModal({
             <button
               type="button"
               onClick={handleSaveSettings}
-              className={`py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 ${
-                isSaved
+              className={`py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 shrink-0 ${isSaved
                   ? 'bg-emerald-500 text-white'
                   : 'bg-white/10 hover:bg-white/15 text-zinc-200 border border-white/10 active:scale-95'
-              }`}
+                }`}
               title="Запамʼятати як замовчування для всіх чеків"
             >
               <Check className="w-3.5 h-3.5" />
