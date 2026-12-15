@@ -3,7 +3,7 @@ import { Order, getSauceChoiceLabel } from '@/types';
 import { products as defaultProducts } from '@/lib/mockData';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { getServerAdminSupabase } from '@/lib/serverSupabase';
-import { formatScheduledDateLabel, isDateKey, getWarsawDateParts } from '@/lib/storeCalendar';
+import { addDaysToDateKey, formatScheduledDateLabel, isDateKey, getWarsawDateParts } from '@/lib/storeCalendar';
 
 // Захист від спаму та повторної відправки одного й того ж замовлення
 const notifiedOrdersCache = new Map<string, number>();
@@ -94,19 +94,33 @@ function formatTelegramOrderMessage(order: Order): string {
     addressBlock = `📍 <b>Адреса:</b> ${escapeHtml(fullAddr)}\n🗺 <a href="${mapsUrl}">Відкрити на Google Maps</a>\n`;
   }
 
-  // Час замовлення (підтримує Сьогодні, Завтра та конкретну дату YYYY-MM-DD із календаря передзамовлень)
+  // Час замовлення та заголовок сповіщення (підтримує Сьогодні, Завтра та конкретну дату YYYY-MM-DD із календаря)
+  const todayKey = getWarsawDateParts().dateKey;
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+  let headerTitle = `🍣 <b>НОВЕ ЗАМОВЛЕННЯ #${escapeHtml(order.id)}</b>`;
   let timingText = '⚡ Якнайшвидше (ASAP)';
+
   if (order.timingType === 'scheduled' && order.scheduledTime) {
     const rawSchedDate = order.scheduledDate;
-    const todayKey = getWarsawDateParts().dateKey;
-    if (isDateKey(rawSchedDate) && rawSchedDate > todayKey) {
-      const dateBadge = formatScheduledDateLabel(rawSchedDate, 'uk');
+    const isTomorrowOrder =
+      rawSchedDate === 'tomorrow' ||
+      (isDateKey(rawSchedDate) && rawSchedDate === tomorrowKey);
+    const isLaterFutureOrder = isDateKey(rawSchedDate) && rawSchedDate > tomorrowKey;
+
+    if (isTomorrowOrder || isLaterFutureOrder) {
+      const targetKey = isDateKey(rawSchedDate) ? rawSchedDate : tomorrowKey;
+      const [, m, d] = targetKey.split('-');
+      const shortDate = `${d}.${m}`;
+      const dateBadge = formatScheduledDateLabel(targetKey, 'uk');
       const timeOnlyMatch = String(order.scheduledTime).match(/(\d{1,2}:\d{2})/);
       const displayTime = timeOnlyMatch ? `${dateBadge}, ${timeOnlyMatch[1]}` : order.scheduledTime;
+
+      headerTitle = isTomorrowOrder
+        ? `📅 <b>НОВЕ ПЕРЕДЗАМОВЛЕННЯ НА ЗАВТРА (${shortDate}) #${escapeHtml(order.id)}</b>`
+        : `📅 <b>НОВЕ ПЕРЕДЗАМОВЛЕННЯ на ${escapeHtml(dateBadge)} #${escapeHtml(order.id)}</b>`;
       timingText = `📅 <b>ПЕРЕДЗАМОВЛЕННЯ: ${escapeHtml(displayTime)}</b>`;
     } else {
-      const dayLabel = rawSchedDate === 'tomorrow' ? 'ЗАВТРА' : 'Сьогодні';
-      timingText = `🕒 <b>На час: ${escapeHtml(order.scheduledTime)} (${dayLabel})</b>`;
+      timingText = `🕒 <b>На час: ${escapeHtml(order.scheduledTime)} (Сьогодні)</b>`;
     }
   }
 
@@ -194,7 +208,7 @@ function formatTelegramOrderMessage(order: Order): string {
       : `${order.personsCount ?? 1} компл.`;
 
   const lines = [
-    `🍣 <b>НОВЕ ЗАМОВЛЕННЯ #${escapeHtml(order.id)}</b>`,
+    headerTitle,
     `━━━━━━━━━━━━━━━━━━`,
     isBirthday ? `🎂 <b>ДЕНЬ НАРОДЖЕННЯ (-10%) — ПЕРЕВІРИТИ ДОКУМЕНТ!</b>` : null,
     `👤 <b>Клієнт:</b> ${escapeHtml(order.name || 'Гість')}`,

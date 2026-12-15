@@ -3336,13 +3336,23 @@ export default function AdminPage() {
     const now = Date.now();
 
     if (isScheduled && scheduled) {
-      const isTomorrow = scheduled.toLowerCase().includes('завтра') ||
-        scheduled.toLowerCase().includes('jutro') ||
-        scheduled.toLowerCase().includes('tomorrow');
+      const rawSchedDate = order.scheduled_date || order.scheduledDate;
       const timeMatch = scheduled.match(/(\d{1,2}):(\d{2})/);
       if (timeMatch) {
         const hours = parseInt(timeMatch[1], 10);
         const mins = parseInt(timeMatch[2], 10);
+
+        if (isDateKey(rawSchedDate)) {
+          const [y, m, d] = rawSchedDate.split('-').map(Number);
+          const targetDate = new Date(y, m - 1, d, hours, mins, 0, 0);
+          return Math.round((targetDate.getTime() - now) / 60000);
+        }
+
+        const isTomorrow =
+          rawSchedDate === 'tomorrow' ||
+          scheduled.toLowerCase().includes('завтра') ||
+          scheduled.toLowerCase().includes('jutro') ||
+          scheduled.toLowerCase().includes('tomorrow');
         const targetDate = new Date(order.created_at);
         if (isTomorrow) {
           targetDate.setDate(targetDate.getDate() + 1);
