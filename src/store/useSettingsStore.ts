@@ -42,6 +42,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   cityFreeThreshold: 150, // Поріг безкоштовної доставки по Свідниці (150 zł)
   cityStandardFee: 5,     // Стандартна ціна по Свідниці якщо менше 150 zł (5 zł)
   suburb10kmFee: 9,       // За місто базова ставка (від 9 zł)
+  maxDeliveryKm: 12,      // Максимальний радіус доставки за місто (км)
   isOrdersPaused: false,  // Прийом замовлень онлайн (активний / зупинено)
   ordersAcceptanceMode: 'open', // 'open' | 'paused_today' | 'closed'
   storeCalendar: DEFAULT_STORE_CALENDAR,
@@ -87,7 +88,7 @@ export const useSettingsStore = create<SettingsStoreState>()(
         if (isPickup) return 0;
         const state = get();
 
-        // За місто (до 10 км)
+        // За місто (в межах налаштованого радіусу)
         if (zone === 'suburb' || zone === 'suburb_10km' || zone === 'suburb_5km') {
           return state.suburb10kmFee;
         }

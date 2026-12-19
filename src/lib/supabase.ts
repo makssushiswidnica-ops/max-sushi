@@ -229,6 +229,7 @@ export interface SyncedStoreSettings {
   cityFreeThreshold?: number;
   cityStandardFee?: number;
   suburb10kmFee?: number;
+  maxDeliveryKm?: number;
   firstOrderPromo?: FirstOrderPromo;
   birthdayPromo?: BirthdayPromo;
   eventCombosPromo?: EventCombosPromo;

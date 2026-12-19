@@ -182,6 +182,9 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
         if (typeof synced.suburb10kmFee === 'number') {
           settingsUpdates.suburb10kmFee = synced.suburb10kmFee;
         }
+        if (typeof synced.maxDeliveryKm === 'number' && synced.maxDeliveryKm > 0) {
+          settingsUpdates.maxDeliveryKm = synced.maxDeliveryKm;
+        }
         if (synced.firstOrderPromo) {
           settingsUpdates.firstOrderPromo = synced.firstOrderPromo;
         }
@@ -240,6 +243,9 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
                 }
                 if (typeof parsed.suburb10kmFee === 'number') {
                   settingsUpdates.suburb10kmFee = parsed.suburb10kmFee;
+                }
+                if (typeof parsed.maxDeliveryKm === 'number' && parsed.maxDeliveryKm > 0) {
+                  settingsUpdates.maxDeliveryKm = parsed.maxDeliveryKm;
                 }
                 if (parsed.firstOrderPromo) {
                   settingsUpdates.firstOrderPromo = parsed.firstOrderPromo;

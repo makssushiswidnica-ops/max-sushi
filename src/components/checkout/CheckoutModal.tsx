@@ -467,13 +467,15 @@ export function CheckoutModal() {
   } | null>(null);
   const [isCalculatingDistance, setIsCalculatingDistance] = useState(false);
 
+  const maxDeliveryKm = distanceData?.maxDeliveryKm ?? storeSettings.maxDeliveryKm ?? 12;
+
   const isDeliveryOutOfRange =
     !isPickup &&
     selectedZone === 'suburb' &&
     Boolean(
       distanceData?.cityNotFound ||
       distanceData?.isOutOfRange ||
-      (distanceData?.distanceKm && distanceData.distanceKm > 10)
+      (distanceData?.distanceKm && distanceData.distanceKm > maxDeliveryKm)
     );
 
   const suburbExtraKm =
@@ -713,6 +715,7 @@ export function CheckoutModal() {
           baseSuburbFee: latestSettings.suburb10kmFee,
           cityFee: latestSettings.cityStandardFee,
           cityFreeThreshold: latestSettings.cityFreeThreshold,
+          maxDeliveryKm: latestSettings.maxDeliveryKm ?? 12,
         }),
       });
       if (res.ok) {
@@ -724,7 +727,7 @@ export function CheckoutModal() {
     } finally {
       setIsCalculatingDistance(false);
     }
-  }, [watch, storeSettings.suburb10kmFee, storeSettings.cityStandardFee, storeSettings.cityFreeThreshold]);
+  }, [watch, storeSettings.suburb10kmFee, storeSettings.cityStandardFee, storeSettings.cityFreeThreshold, storeSettings.maxDeliveryKm]);
 
   // Підказки та автокомпліт населених пунктів Свідницького повіту
   const [isCitySuggestionsOpen, setIsCitySuggestionsOpen] = useState(false);
@@ -941,7 +944,7 @@ export function CheckoutModal() {
       return;
     }
 
-    // Блокуємо доставку курʼєром, якщо адреса за межами 10 км
+    // Блокуємо доставку курʼєром, якщо адреса за межами дозволеного радіусу доставки
     if (values.deliveryMethod === 'delivery' && selectedZone === 'suburb') {
       if (isDeliveryOutOfRange) {
         return;
@@ -959,12 +962,14 @@ export function CheckoutModal() {
               baseSuburbFee: latestSettings.suburb10kmFee,
               cityFee: latestSettings.cityStandardFee,
               cityFreeThreshold: latestSettings.cityFreeThreshold,
+              maxDeliveryKm: latestSettings.maxDeliveryKm ?? 12,
             }),
           });
           if (checkRes.ok) {
             const checkData = await checkRes.json();
+            const checkMaxKm = checkData?.maxDeliveryKm ?? latestSettings.maxDeliveryKm ?? 12;
             setDistanceData(checkData);
-            if (checkData?.isOutOfRange || (checkData?.distanceKm && checkData.distanceKm > 10)) {
+            if (checkData?.isOutOfRange || (checkData?.distanceKm && checkData.distanceKm > checkMaxKm)) {
               return;
             }
           }
@@ -1630,7 +1635,7 @@ export function CheckoutModal() {
                     </div>
                   </button>
 
-                  {/* 2. За місто (до 10 км) */}
+                  {/* 2. За місто */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1662,7 +1667,7 @@ export function CheckoutModal() {
                 </div>
               </div>
 
-              {/* Інформаційна плашка прорахунку доставки за місто або попередження про >10 км */}
+              {/* Інформаційна плашка прорахунку доставки за місто або попередження про перевищення радіусу */}
               {selectedZone === 'suburb' && (
                 <div
                   className={cn(
@@ -1737,8 +1742,8 @@ export function CheckoutModal() {
                             ? 'Nie znaleziono podanej miejscowości w rejonie dostaw. Dostawa kurierem niemożliwa — dostępny wyłącznie odbiór osobisty w lokalu.'
                             : 'Не вдалося знайти вказаний населений пункт на карті. Доставка курʼєром неможлива — доступний лише самовивіз із закладу.')
                           : (locale === 'pl'
-                            ? `Dostawa kurierem obowiązuje w promieniu do 10 km od lokalu (~${distanceData?.distanceKm} km). Dla tej miejscowości dostępny jest wyłącznie odbiór osobisty.`
-                            : `Доставка курʼєром діє в радіусі до 10 км від закладу (~${distanceData?.distanceKm} км). Для цього населеного пункту доступний лише самовивіз.`)}
+                            ? `Dostawa kurierem obowiązuje w promieniu do ${maxDeliveryKm} km od lokalu (~${distanceData?.distanceKm} km). Dla tej miejscowości dostępny jest wyłącznie odbiór osobisty.`
+                            : `Доставка курʼєром діє в радіусі до ${maxDeliveryKm} км від закладу (~${distanceData?.distanceKm} км). Для цього населеного пункту доступний лише самовивіз.`)}
                       </p>
                       <button
                         type="button"
@@ -1793,7 +1798,7 @@ export function CheckoutModal() {
               {selectedZone === 'suburb' && (
                 <div className="animate-in fade-in duration-200 relative">
                   <Input
-                    label={locale === 'pl' ? 'Miejscowość (do 10 km poza Świdnicą) *' : 'Населений пункт (до 10 км за містом) *'}
+                    label={locale === 'pl' ? `Miejscowość (do ${maxDeliveryKm} km poza Świdnicą) *` : `Населений пункт (до ${maxDeliveryKm} км за містом) *`}
                     id="order-city"
                     placeholder={locale === 'pl' ? 'np. Pszenno, Witoszów Dolny, Bystrzyca...' : 'наприклад, Pszenno, Witoszów Dolny...'}
                     error={errors.city?.message}
@@ -2484,7 +2489,7 @@ export function CheckoutModal() {
                   ) : isBlockedByClosed ? (
                     <span>{locale === 'pl' ? 'Lokal zamknięty' : 'Заклад зачинено'}</span>
                   ) : isDeliveryOutOfRange ? (
-                    <span>{locale === 'pl' ? 'Poza strefą (>10 km)' : 'Поза зоною (>10 км)'}</span>
+                    <span>{locale === 'pl' ? `Poza strefą (>${maxDeliveryKm} km)` : `Поза зоною (>${maxDeliveryKm} км)`}</span>
                   ) : isBlockedByPause || isBlockedByInvalidDate ? (
                     <span>{locale === 'pl' ? 'Wybierz inną datę' : 'Оберіть іншу дату'}</span>
                   ) : isFutureDateSelected && selectedTiming === 'scheduled' ? (

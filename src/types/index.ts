@@ -204,6 +204,7 @@ export interface StoreSettings {
   cityFreeThreshold: number;
   cityStandardFee: number;
   suburb10kmFee: number;
+  maxDeliveryKm?: number;
   suburb5kmFee?: number;
   isOrdersPaused?: boolean;
   ordersAcceptanceMode?: OrdersAcceptanceMode;

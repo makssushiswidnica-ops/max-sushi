@@ -6,6 +6,7 @@ import { ArrowLeft, ShieldCheck, FileText, Cookie, Phone, MapPin } from 'lucide-
 import { Locale } from '@/types';
 import { brandTheme } from '@/config/theme';
 import { cn } from '@/lib/utils';
+import { useSettingsStore } from '@/store/useSettingsStore';
 
 export type LegalDocType = 'regulamin' | 'prywatnosc' | 'cookies';
 
@@ -22,6 +23,7 @@ interface LegalSection {
 
 export function LegalDocumentView({ locale, activeDoc }: LegalDocumentViewProps) {
   const isPl = locale === 'pl';
+  const maxDeliveryKm = useSettingsStore((s) => s.maxDeliveryKm) ?? 12;
 
   const tabs: Array<{ id: LegalDocType; href: string; label: string; icon: React.ReactNode }> = [
     {
@@ -81,7 +83,7 @@ export function LegalDocumentView({ locale, activeDoc }: LegalDocumentViewProps)
               {
                 title: '§ 3. Dostawa oraz odbiór osobisty',
                 paragraphs: [
-                  '1. Zamówione pozycje mogą zostać odebrane osobiście w lokalu przy ul. Parkowej 8 w Świdnicy lub dostarczone pod wskazany adres na terenie Świdnicy oraz okolicznych miejscowości w strefie dostawy (do 10 km od granic miasta).',
+                  `1. Zamówione pozycje mogą zostać odebrane osobiście w lokalu przy ul. Parkowej 8 w Świdnicy lub dostarczone pod wskazany adres na terenie Świdnicy oraz okolicznych miejscowości w strefie dostawy (do ${maxDeliveryKm} km od lokalu).`,
                   '2. Koszt dostawy oraz próg darmowej dostawy na terenie Świdnicy są automatycznie wyliczane i widoczne w koszyku przed finalizacją zamówienia.',
                   '3. Podany na stronie czas oczekiwania ma charakter orientacyjny i może ulec zmianie w zależności od natężenia ruchu w kuchni, warunków drogowych oraz pogodowych.',
                 ],
@@ -149,7 +151,7 @@ export function LegalDocumentView({ locale, activeDoc }: LegalDocumentViewProps)
               {
                 title: '§ 3. Доставка та самовивіз',
                 paragraphs: [
-                  '1. Замовлені страви можна забрати самостійно у закладі за адресою ul. Parkowa 8, 58-100 Świdnica або замовити з доставкою курʼєром по території Свідниці та прилеглих населених пунктів (у радіусі до 10 км).',
+                  `1. Замовлені страви можна забрати самостійно у закладі за адресою ul. Parkowa 8, 58-100 Świdnica або замовити з доставкою курʼєром по території Свідниці та прилеглих населених пунктів (у радіусі до ${maxDeliveryKm} км).`,
                   '2. Вартість доставки та поріг безкоштовної доставки по Свідниці розраховуються автоматично і відображаються у кошику перед підтвердженням замовлення.',
                   '3. Орієнтовний час очікування вказується під час оформлення і може змінюватися залежно від завантаженості кухні та дорожньої ситуації.',
                 ],

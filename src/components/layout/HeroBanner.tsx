@@ -14,6 +14,7 @@ export function HeroBanner({
     cityFreeThreshold?: number;
     cityStandardFee?: number;
     suburb10kmFee?: number;
+    maxDeliveryKm?: number;
   };
 }) {
   const { locale } = useI18n();
@@ -33,6 +34,9 @@ export function HeroBanner({
     }
     if (typeof initialDeliverySettings?.suburb10kmFee === 'number') {
       updates.suburb10kmFee = initialDeliverySettings.suburb10kmFee;
+    }
+    if (typeof initialDeliverySettings?.maxDeliveryKm === 'number' && initialDeliverySettings.maxDeliveryKm > 0) {
+      updates.maxDeliveryKm = initialDeliverySettings.maxDeliveryKm;
     }
     if (Object.keys(updates).length > 0) {
       useSettingsStore.getState().updateSettings(updates);

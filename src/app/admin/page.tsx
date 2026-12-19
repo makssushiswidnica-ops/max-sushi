@@ -391,6 +391,7 @@ export default function AdminPage() {
   const [mktCityThreshold, setMktCityThreshold] = useState<number>(storeSettings.cityFreeThreshold);
   const [mktCityFee, setMktCityFee] = useState<number>(storeSettings.cityStandardFee);
   const [mktSuburb10kmFee, setMktSuburb10kmFee] = useState<number>(storeSettings.suburb10kmFee);
+  const [mktMaxDeliveryKm, setMktMaxDeliveryKm] = useState<number>(storeSettings.maxDeliveryKm ?? 12);
 
   const [mktGiftEnabled, setMktGiftEnabled] = useState<boolean>(storeSettings.giftPromo.enabled);
   const [mktGiftMinAmount, setMktGiftMinAmount] = useState<number>(storeSettings.giftPromo.minAmount);
@@ -501,6 +502,7 @@ export default function AdminPage() {
     setMktCityThreshold(storeSettings.cityFreeThreshold);
     setMktCityFee(storeSettings.cityStandardFee);
     setMktSuburb10kmFee(storeSettings.suburb10kmFee);
+    setMktMaxDeliveryKm(storeSettings.maxDeliveryKm ?? 12);
     setMktGiftEnabled(storeSettings.giftPromo.enabled);
     setMktGiftMinAmount(storeSettings.giftPromo.minAmount);
     setMktGiftProductId(storeSettings.giftPromo.productId);
@@ -517,6 +519,7 @@ export default function AdminPage() {
     storeSettings.cityFreeThreshold,
     storeSettings.cityStandardFee,
     storeSettings.suburb10kmFee,
+    storeSettings.maxDeliveryKm,
     storeSettings.giftPromo,
     storeSettings.firstOrderPromo,
     storeSettings.birthdayPromo,
@@ -937,6 +940,10 @@ export default function AdminPage() {
     if (typeof parsed.suburb10kmFee === 'number') {
       updateSettings({ suburb10kmFee: parsed.suburb10kmFee });
       if (!isEditingMarketing) setMktSuburb10kmFee(parsed.suburb10kmFee);
+    }
+    if (typeof parsed.maxDeliveryKm === 'number' && parsed.maxDeliveryKm > 0) {
+      updateSettings({ maxDeliveryKm: parsed.maxDeliveryKm });
+      if (!isEditingMarketing) setMktMaxDeliveryKm(parsed.maxDeliveryKm);
     }
     if (typeof parsed.prepWaitTimeMinutes === 'number') {
       setPrepWaitTimeMinutes(parsed.prepWaitTimeMinutes);
@@ -7313,11 +7320,11 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    {/* За місто до 10 км */}
+                    {/* За місто */}
                     <div className="p-3 bg-[#141420] border border-white/5 rounded-xl flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2 flex-wrap min-w-0">
                         <span className="text-xs sm:text-sm font-bold text-white">
-                          За місто (до 10 км)
+                          За місто (до {mktMaxDeliveryKm} км)
                         </span>
                         <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
                           завжди платна
@@ -7335,6 +7342,30 @@ export default function AdminPage() {
                         <span className="text-xs font-bold text-zinc-400">zł</span>
                       </div>
                     </div>
+
+                    {/* Максимальний радіус доставки */}
+                    <div className="p-3 bg-[#141420] border border-white/5 rounded-xl flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span className="text-xs sm:text-sm font-bold text-white">
+                          Радіус доставки за місто
+                        </span>
+                        <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 shrink-0">
+                          від закладу
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min="1"
+                          max="50"
+                          step="1"
+                          value={mktMaxDeliveryKm}
+                          onChange={(e) => setMktMaxDeliveryKm(Number(e.target.value))}
+                          className="w-20 sm:w-24 bg-[#1b1b2a] border border-white/10 focus:border-[#e50914] rounded-lg px-2.5 py-1.5 text-right text-sm text-white font-black focus:outline-none"
+                        />
+                        <span className="text-xs font-bold text-zinc-400">км</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -7342,16 +7373,19 @@ export default function AdminPage() {
                   <button
                     type="button"
                     onClick={async () => {
+                      const normalizedRadius = Math.max(1, Math.min(50, Math.round(Number(mktMaxDeliveryKm) || 12)));
                       const nextDelivery = {
                         cityFreeThreshold: Number(mktCityThreshold),
                         cityStandardFee: Number(mktCityFee),
                         suburb10kmFee: Number(mktSuburb10kmFee),
+                        maxDeliveryKm: normalizedRadius,
                       };
+                      setMktMaxDeliveryKm(normalizedRadius);
                       updateSettings(nextDelivery);
                       const ok = await saveStoreSettings(nextDelivery);
                       showToast(
                         ok
-                          ? 'Тарифи доставки успішно збережено для всіх клієнтів!'
+                          ? 'Тарифи та радіус доставки успішно збережено для всіх клієнтів!'
                           : 'Збережено локально (помилка синхронізації з базою)'
                       );
                     }}

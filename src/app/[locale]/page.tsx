@@ -22,6 +22,7 @@ export default async function CatalogPage({
         cityFreeThreshold: storeSettings.cityFreeThreshold,
         cityStandardFee: storeSettings.cityStandardFee,
         suburb10kmFee: storeSettings.suburb10kmFee,
+        maxDeliveryKm: storeSettings.maxDeliveryKm,
       }
     : undefined;
 

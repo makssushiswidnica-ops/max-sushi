@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { fetchStoreSettings } from '@/lib/supabase';
+import { getCachedStoreSettings } from '@/lib/serverMenuCache';
 
 // Точні координати Maks Sushi: ul. Parkowa 8, 58-100 Świdnica
 const RESTAURANT_COORDS = { lat: 50.8433, lon: 16.4882 };
 const TOWN_RADIUS_KM = 4.5; // Орієнтовний радіус меж міста Свідниця від закладу
-const MAX_DELIVERY_KM = 10;  // Максимальний радіус кур'єрської доставки ресторану
+const DEFAULT_MAX_DELIVERY_KM = 12; // Радіус кур'єрської доставки за замовчуванням (налаштовується в адмінці)
 
 function normalizeKey(str: string): string {
   return (str || '')
@@ -142,21 +142,38 @@ async function runGeocode(parts: string[]): Promise<{ lat: number; lon: number; 
 
 export async function POST(req: Request) {
   let fallbackSuburbBasePrice = 9;
+  let finalMaxDeliveryKm = DEFAULT_MAX_DELIVERY_KM;
   try {
     const body = await req.json().catch(() => ({}));
-    const { street, house, city, address, zoneIsSuburb, baseSuburbFee, cityFee, cityFreeThreshold } = body;
+    const {
+      street,
+      house,
+      city,
+      address,
+      zoneIsSuburb,
+      baseSuburbFee,
+      cityFee,
+      cityFreeThreshold,
+      maxDeliveryKm,
+    } = body;
 
-    // Отримуємо актуальні тарифи доставки з переданих параметрів та безпосередньо з Supabase
+    // Отримуємо актуальні тарифи та радіус доставки безпосередньо із серверного кешу Supabase
+    // (миттєво оновлюється через /api/menu/revalidate при збереженні в адмінці)
     const clientSuburbPrice = typeof baseSuburbFee === 'number' && baseSuburbFee >= 0 ? baseSuburbFee : null;
     const clientCityPrice = typeof cityFee === 'number' && cityFee >= 0 ? cityFee : null;
     const clientFreeThreshold = typeof cityFreeThreshold === 'number' && cityFreeThreshold >= 0 ? cityFreeThreshold : null;
+    const clientMaxDeliveryKm =
+      typeof maxDeliveryKm === 'number' && Number.isFinite(maxDeliveryKm) && maxDeliveryKm >= 1 && maxDeliveryKm <= 50
+        ? Math.round(maxDeliveryKm)
+        : null;
 
     let dbSuburbPrice: number | null = null;
     let dbCityPrice: number | null = null;
     let dbFreeThreshold: number | null = null;
+    let dbMaxDeliveryKm: number | null = null;
 
     try {
-      const storeSettings = await fetchStoreSettings();
+      const storeSettings = await getCachedStoreSettings();
       if (storeSettings) {
         if (typeof storeSettings.suburb10kmFee === 'number') {
           dbSuburbPrice = storeSettings.suburb10kmFee;
@@ -167,28 +184,26 @@ export async function POST(req: Request) {
         if (typeof storeSettings.cityFreeThreshold === 'number') {
           dbFreeThreshold = storeSettings.cityFreeThreshold;
         }
+        if (
+          typeof storeSettings.maxDeliveryKm === 'number' &&
+          Number.isFinite(storeSettings.maxDeliveryKm) &&
+          storeSettings.maxDeliveryKm >= 1 &&
+          storeSettings.maxDeliveryKm <= 50
+        ) {
+          dbMaxDeliveryKm = Math.round(storeSettings.maxDeliveryKm);
+        }
       }
     } catch (e) {
       console.warn('Failed to load store settings in delivery calculate route:', e);
     }
 
-    // Якщо клієнт ще не встиг гідруватися і передав дефолтні 9 zł, а в БД вже стоїть інша ціна — беремо з БД.
-    // Якщо клієнт передав оновлену ціну (відмінну від дефолтних 9 zł) — беремо її.
-    const finalSuburbBasePrice =
-      clientSuburbPrice !== null && clientSuburbPrice !== 9
-        ? clientSuburbPrice
-        : (dbSuburbPrice ?? clientSuburbPrice ?? 9);
+    // Авторитетне джерело — БД Supabase (працює однаково для всіх пристроїв, незалежно від localStorage клієнта)
+    const finalSuburbBasePrice = dbSuburbPrice ?? clientSuburbPrice ?? 9;
     fallbackSuburbBasePrice = finalSuburbBasePrice;
 
-    const finalCityStandardPrice =
-      clientCityPrice !== null && clientCityPrice !== 5
-        ? clientCityPrice
-        : (dbCityPrice ?? clientCityPrice ?? 5);
-
-    const finalFreeThreshold =
-      clientFreeThreshold !== null && clientFreeThreshold !== 150
-        ? clientFreeThreshold
-        : (dbFreeThreshold ?? clientFreeThreshold ?? 150);
+    const finalCityStandardPrice = dbCityPrice ?? clientCityPrice ?? 5;
+    const finalFreeThreshold = dbFreeThreshold ?? clientFreeThreshold ?? 150;
+    finalMaxDeliveryKm = dbMaxDeliveryKm ?? clientMaxDeliveryKm ?? DEFAULT_MAX_DELIVERY_KM;
 
     const rawCity = (city || '').trim();
     const cityNorm = normalizeKey(rawCity);
@@ -208,7 +223,7 @@ export async function POST(req: Request) {
         deliveryPrice: finalCityStandardPrice,
         isOutTown: false,
         isOutOfRange: false,
-        maxDeliveryKm: MAX_DELIVERY_KM,
+        maxDeliveryKm: finalMaxDeliveryKm,
         precisionLevel: 'city',
         cityName: 'Świdnica',
         message: `Стандартна доставка по Свідниці (${finalCityStandardPrice} zł, від ${finalFreeThreshold} zł безкоштовно)`,
@@ -241,6 +256,7 @@ export async function POST(req: Request) {
         isOutTown: true,
         isOutOfRange: true,
         cityNotFound: true,
+        maxDeliveryKm: finalMaxDeliveryKm,
         precisionLevel: 'city',
         cityName: rawCity,
         message: 'Не вдалося знайти вказаний населений пункт на карті. Доставка курʼєром неможлива, доступний лише самовивіз.',
@@ -251,7 +267,7 @@ export async function POST(req: Request) {
     const centerDistanceKm = await getOsrmDrivingDistanceKm(RESTAURANT_COORDS, cityCoords);
     const centerExtraKm = Math.max(0, Math.ceil(centerDistanceKm - TOWN_RADIUS_KM));
     const centerDeliveryPrice = finalSuburbBasePrice + centerExtraKm * 1;
-    const centerIsOutOfRange = centerDistanceKm > MAX_DELIVERY_KM;
+    const centerIsOutOfRange = centerDistanceKm > finalMaxDeliveryKm;
 
     // 2. КРОК 2: Якщо вказано вулицю або будинок — пробуємо знайти точну адресу на карті цього села
     if (fullStreet || fullHouse) {
@@ -269,14 +285,14 @@ export async function POST(req: Request) {
         });
         const exactExtraKm = Math.max(0, Math.ceil(exactDistanceKm - TOWN_RADIUS_KM));
         const exactDeliveryPrice = finalSuburbBasePrice + exactExtraKm * 1;
-        const isOutOfRange = exactDistanceKm > MAX_DELIVERY_KM;
+        const isOutOfRange = exactDistanceKm > finalMaxDeliveryKm;
 
         return NextResponse.json({
           distanceKm: exactDistanceKm,
           deliveryPrice: exactDeliveryPrice,
           isOutTown: true,
           isOutOfRange,
-          maxDeliveryKm: MAX_DELIVERY_KM,
+          maxDeliveryKm: finalMaxDeliveryKm,
           precisionLevel: fullHouse ? 'house' : 'street',
           cityName: rawCity,
           streetName: fullStreet || undefined,
@@ -293,7 +309,7 @@ export async function POST(req: Request) {
         deliveryPrice: centerDeliveryPrice,
         isOutTown: true,
         isOutOfRange: centerIsOutOfRange,
-        maxDeliveryKm: MAX_DELIVERY_KM,
+        maxDeliveryKm: finalMaxDeliveryKm,
         precisionLevel: 'city',
         streetNotFoundOnMap: true,
         cityName: rawCity,
@@ -311,7 +327,7 @@ export async function POST(req: Request) {
       deliveryPrice: centerDeliveryPrice,
       isOutTown: true,
       isOutOfRange: centerIsOutOfRange,
-      maxDeliveryKm: MAX_DELIVERY_KM,
+      maxDeliveryKm: finalMaxDeliveryKm,
       precisionLevel: 'city',
       cityName: rawCity,
       formattedAddress: cityDisplayName,
@@ -325,6 +341,7 @@ export async function POST(req: Request) {
       deliveryPrice: fallbackSuburbBasePrice,
       isOutTown: true,
       isOutOfRange: false,
+      maxDeliveryKm: finalMaxDeliveryKm,
       precisionLevel: 'city',
       isFallback: true,
       error: errorMessage,
