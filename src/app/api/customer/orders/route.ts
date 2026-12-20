@@ -33,16 +33,41 @@ export async function GET(req: NextRequest) {
     }
 
     const phonePattern = buildPhoneIlikePatternServer(last9);
+    const safeCustomerId = String(session.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const ownershipFilter = safeCustomerId
+      ? `customer_id.eq.${safeCustomerId},phone.ilike.${phonePattern}`
+      : '';
+    const isMissingColumnError = (err: any) =>
+      Boolean(
+        err &&
+          (err.code === '42703' ||
+            err.message?.toLowerCase().includes('column') ||
+            err.message?.toLowerCase().includes('does not exist'))
+      );
     const statusOnly = req.nextUrl.searchParams.get('statusOnly') === '1';
 
     if (statusOnly) {
-      const { data, error } = await adminDb
-        .from('orders')
-        .select('status,created_at')
-        .neq('id', '__settings__')
-        .ilike('phone', phonePattern)
+      const baseQuery = () =>
+        adminDb
+          .from('orders')
+          .select('status,created_at')
+          .neq('id', '__settings__');
+
+      let { data, error } = await (ownershipFilter
+        ? baseQuery().or(ownershipFilter)
+        : baseQuery().ilike('phone', phonePattern)
+      )
         .order('created_at', { ascending: false })
         .limit(10);
+
+      if (ownershipFilter && isMissingColumnError(error)) {
+        const retry = await baseQuery()
+          .ilike('phone', phonePattern)
+          .order('created_at', { ascending: false })
+          .limit(10);
+        data = retry.data;
+        error = retry.error;
+      }
 
       let activeStatus: 'pending' | 'kitchen' | 'in_delivery' | null = null;
       if (!error && data) {
@@ -62,29 +87,26 @@ export async function GET(req: NextRequest) {
       return res;
     }
 
-    let { data, error } = await adminDb
-      .from('orders')
-      .select(CUSTOMER_ORDERS_FULL)
-      .neq('id', '__settings__')
-      .ilike('phone', phonePattern)
-      .order('created_at', { ascending: false })
-      .limit(30);
-
-    if (
-      error &&
-      (error.code === '42703' ||
-        error.message?.toLowerCase().includes('column') ||
-        error.message?.toLowerCase().includes('does not exist'))
-    ) {
-      const compat = await adminDb
-        .from('orders')
-        .select(CUSTOMER_ORDERS_COMPAT)
-        .neq('id', '__settings__')
-        .ilike('phone', phonePattern)
+    const fetchOrdersQuery = (cols: string, useOr: boolean) => {
+      const q = adminDb.from('orders').select(cols).neq('id', '__settings__');
+      return (useOr && ownershipFilter ? q.or(ownershipFilter) : q.ilike('phone', phonePattern))
         .order('created_at', { ascending: false })
         .limit(30);
-      data = compat.data as any;
-      error = compat.error;
+    };
+
+    let { data, error } = await fetchOrdersQuery(CUSTOMER_ORDERS_FULL, true);
+
+    if (isMissingColumnError(error)) {
+      // Спочатку пробуємо без customer_id у фільтрі (якщо цієї колонки ще немає)
+      const phoneOnlyFull = await fetchOrdersQuery(CUSTOMER_ORDERS_FULL, false);
+      data = phoneOnlyFull.data as any;
+      error = phoneOnlyFull.error;
+
+      if (isMissingColumnError(error)) {
+        const compat = await fetchOrdersQuery(CUSTOMER_ORDERS_COMPAT, false);
+        data = compat.data as any;
+        error = compat.error;
+      }
     }
 
     const orders = (!error && Array.isArray(data) ? data : []).map((d: any) => {

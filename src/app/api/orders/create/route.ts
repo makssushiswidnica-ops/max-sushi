@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getServerAdminSupabase,
+  getCustomerSessionFromRequest,
   extractPhoneLast9,
   buildPhoneIlikePatternServer,
   getClientIp,
@@ -283,9 +284,14 @@ export async function POST(req: NextRequest) {
       // Якщо кеш каталогу тимчасово недоступний — не блокуємо чесне замовлення клієнта
     }
 
+    // Якщо замовлення оформлює залогінений клієнт — безпечно прив'язуємо замовлення до його акаунту (через HttpOnly куку),
+    // щоб він бачив у своїй історії навіть замовлення на друга / іншу адресу без перезапису власного профілю!
+    const customerSession = getCustomerSessionFromRequest(req);
+
     // Вставка замовлення (повна схема -> сумісна схема)
     const fullRow = {
       id: orderId,
+      ...(customerSession?.id ? { customer_id: customerSession.id } : {}),
       customer_name: String(order.name).trim(),
       phone: String(order.phone).trim(),
       delivery_method: order.deliveryMethod === 'pickup' ? 'pickup' : 'delivery',
