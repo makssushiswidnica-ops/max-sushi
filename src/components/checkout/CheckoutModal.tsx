@@ -1101,17 +1101,33 @@ export function CheckoutModal() {
         } : (customer?.defaultAddress);
 
         if (customer) {
-          updateProfile({
-            name: values.name || customer.name,
-            phone: values.phone || customer.phone,
-            defaultAddress: addressObj,
-            ...(isBirthdayApplied
-              ? {
-                birthDate: customer.birthDate || todayIso,
-                birthdayUsedYear: currentYear,
-              }
-              : {}),
-          });
+          const formPhoneDigits = getRawPhoneDigits(values.phone || '');
+          const accountPhoneDigits = getRawPhoneDigits(customer.phone || '');
+          const isSameAccountPhone =
+            Boolean(formPhoneDigits) &&
+            Boolean(accountPhoneDigits) &&
+            formPhoneDigits === accountPhoneDigits;
+
+          if (isSameAccountPhone) {
+            updateProfile({
+              name: customer.name || values.name,
+              phone: customer.phone,
+              defaultAddress: addressObj,
+              ...(isBirthdayApplied
+                ? {
+                  birthDate: customer.birthDate || todayIso,
+                  birthdayUsedYear: currentYear,
+                }
+                : {}),
+            });
+          } else if (isBirthdayApplied) {
+            // Замовлення оформлено на інший номер (напр., для друга/чоловіка) —
+            // НЕ перезаписуємо ім'я, телефон і адресу власника акаунту!
+            updateProfile({
+              birthDate: customer.birthDate || todayIso,
+              birthdayUsedYear: currentYear,
+            });
+          }
         } else {
           // Якщо клієнт замовляє без реєстрації — зберігаємо його в таблицю гостей (public.guests) за мобільним номером разом з ім'ям та адресою
           await upsertGuestFromOrder(orderData);

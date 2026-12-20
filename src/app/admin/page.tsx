@@ -1368,6 +1368,7 @@ export default function AdminPage() {
   const handleUpdateOrderStatus = async (orderId: string, newStatus: string) => {
     const nowIso = new Date().toISOString();
     const isAcceptedToKitchen = newStatus === 'preparing' || newStatus === 'confirmed';
+    const prevOrdersSnapshot = ordersRef.current;
 
     setOrders((prev) =>
       prev.map((o) => {
@@ -1408,9 +1409,12 @@ export default function AdminPage() {
         if (error) {
           // Якщо в базі даних ще немає стовпця accepted_at, оновлюємо тільки статус
           if (error.message?.includes('accepted_at')) {
-            await supabase.from('orders').update({ status: newStatus }).eq('id', orderId);
+            const retryRes = await supabase.from('orders').update({ status: newStatus }).eq('id', orderId);
+            if (retryRes.error) {
+              throw new Error(retryRes.error.message);
+            }
           } else {
-            console.warn('Update order status in Supabase error:', error.message);
+            throw new Error(error.message);
           }
         }
       }
@@ -1436,8 +1440,11 @@ export default function AdminPage() {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('admin-orders-updated'));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error changing order status:', err);
+      // Відкочуємо локальний стан і показуємо помилку, щоб адмін не думав, що статус оновився
+      setOrders(prevOrdersSnapshot);
+      showNotice(`Помилка збереження статусу #${orderId} в базі: ${err?.message || 'перевірте інтернет'}. Спробуйте ще раз!`);
     }
   };
 

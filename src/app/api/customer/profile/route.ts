@@ -4,6 +4,8 @@ import {
   hashPassword,
   resolveCustomerSessionOrBridge,
   setCustomerSessionCookie,
+  extractPhoneLast9,
+  buildPhoneIlikePatternServer,
 } from '@/lib/serverSupabase';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +27,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
     }
 
-    const { session, shouldSetCookie } = resolved;
+    const { session } = resolved;
+    let shouldSetCookie = resolved.shouldSetCookie;
+    let nextSession = session;
 
     const packedAddress: Record<string, any> = {
       ...(body?.defaultAddress && typeof body.defaultAddress === 'object' ? body.defaultAddress : {}),
@@ -37,6 +41,34 @@ export async function POST(req: NextRequest) {
     const updates: Record<string, any> = {
       updated_at: new Date().toISOString(),
     };
+
+    // Якщо клієнт явно змінює номер телефону у профілі — перевіряємо унікальність,
+    // оновлюємо його в БД і одразу перевипускаємо HttpOnly куку з новим номером!
+    if (typeof body?.phone === 'string' && body.phone.trim()) {
+      const requestedPhone = body.phone.trim();
+      const requestedLast9 = extractPhoneLast9(requestedPhone);
+      const sessionLast9 = extractPhoneLast9(session.phone);
+
+      if (requestedLast9 && requestedLast9 !== sessionLast9) {
+        const { data: conflicts } = await adminDb
+          .from('customers')
+          .select('id')
+          .neq('id', session.id)
+          .ilike('phone', buildPhoneIlikePatternServer(requestedLast9))
+          .limit(1);
+
+        if (conflicts && conflicts.length > 0) {
+          return NextResponse.json(
+            { ok: false, error: 'phoneAlreadyUsed' },
+            { status: 409 }
+          );
+        }
+
+        updates.phone = requestedPhone;
+        nextSession = { ...session, phone: requestedPhone, iat: Date.now() };
+        shouldSetCookie = true;
+      }
+    }
 
     if (typeof body?.name === 'string' && body.name.trim()) {
       updates.name = body.name.trim();
@@ -68,9 +100,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
     }
 
-    const res = NextResponse.json({ ok: true });
+    const res = NextResponse.json({ ok: true, phone: nextSession.phone });
     if (shouldSetCookie) {
-      setCustomerSessionCookie(res, session);
+      setCustomerSessionCookie(res, nextSession);
     }
     return res;
   } catch (err: any) {

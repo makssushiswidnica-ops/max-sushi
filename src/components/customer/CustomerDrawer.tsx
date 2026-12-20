@@ -24,7 +24,8 @@ import {
   ChevronUp,
   ChevronLeft,
   ChevronRight,
-  Calendar
+  Calendar,
+  RefreshCw,
 } from 'lucide-react';
 import { Drawer } from '@/components/ui/Drawer';
 import { useCustomerStore } from '@/store/useCustomerStore';
@@ -229,19 +230,69 @@ export function CustomerDrawer() {
     }
   }, [isOpen, activeTab, currentPage]);
 
-  // Завантаження замовлень клієнта при відкритті кабінету
+  // Завантаження замовлень клієнта при відкритті кабінету + кнопка Refresh + автооновлення для активних замовлень
+  const reloadCustomerOrders = React.useCallback(async (showSpinner = false) => {
+    if (!customer) return;
+    if (showSpinner) setIsLoadingOrders(true);
+    try {
+      const res = await fetchCustomerOrders();
+      setOrders(res);
+    } finally {
+      if (showSpinner) setIsLoadingOrders(false);
+    }
+  }, [customer, fetchCustomerOrders]);
+
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState(false);
+
+  const handleManualRefreshOrders = async () => {
+    if (isRefreshingOrders || !customer) return;
+    setIsRefreshingOrders(true);
+    try {
+      const res = await fetchCustomerOrders();
+      setOrders(res);
+    } finally {
+      setIsRefreshingOrders(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen && customer) {
-      setIsLoadingOrders(true);
-      fetchCustomerOrders()
-        .then((res) => {
-          setOrders(res);
-        })
-        .finally(() => {
-          setIsLoadingOrders(false);
-        });
+      reloadCustomerOrders(true);
     }
-  }, [isOpen, customer, fetchCustomerOrders]);
+  }, [isOpen, customer?.id, customer?.phone, reloadCustomerOrders]);
+
+  const hasActiveCustomerOrder = orders.some(
+    (o) =>
+      o.status === 'pending' ||
+      o.status === 'confirmed' ||
+      o.status === 'preparing' ||
+      o.status === 'in_delivery'
+  );
+
+  useEffect(() => {
+    if (!isOpen || !customer) return;
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        reloadCustomerOrders(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // М'яке автооновлення раз на 30 сек ТІЛЬКИ поки кабінет відкритий і є незавершене замовлення
+    let timer: ReturnType<typeof setInterval> | null = null;
+    if (hasActiveCustomerOrder) {
+      timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        reloadCustomerOrders(false);
+      }, 30000);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (timer) clearInterval(timer);
+    };
+  }, [isOpen, customer, hasActiveCustomerOrder, reloadCustomerOrders]);
 
   const forcedAuthModeRef = useRef<'login' | 'register' | null>(null);
 
@@ -481,12 +532,21 @@ export function CustomerDrawer() {
       parsedBirthDate = iso;
     }
 
-    await updateProfile({
+    const saveRes = await updateProfile({
       name: cleanName,
       phone: cleanPhone,
       birthDate: parsedBirthDate,
       defaultAddress,
     });
+
+    if (saveRes && !saveRes.ok && saveRes.error === 'phoneAlreadyUsed') {
+      setAuthError(
+        locale === 'pl'
+          ? 'Ten numer telefonu jest już przypisany do innego konta'
+          : 'Цей номер телефону вже привʼязаний до іншого акаунта'
+      );
+      return;
+    }
 
     setIsSavedSuccess(true);
     setTimeout(() => setIsSavedSuccess(false), 2500);
@@ -1042,7 +1102,19 @@ export function CustomerDrawer() {
                   </button>
                 </div>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-3">
+                  {/* Компактна кнопка ручного оновлення статусів */}
+                  <div className="flex items-center justify-end -mb-1">
+                    <button
+                      type="button"
+                      onClick={handleManualRefreshOrders}
+                      disabled={isRefreshingOrders}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-zinc-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={cn('w-3 h-3', isRefreshingOrders && 'animate-spin')} />
+                      <span>{locale === 'pl' ? 'Odśwież status' : 'Оновити статус'}</span>
+                    </button>
+                  </div>
                   {/* Контейнер списку з адаптивною висотою під висоту екрану */}
                   <div
                     ref={ordersContainerRef}
@@ -1095,7 +1167,8 @@ export function CustomerDrawer() {
                                         order.status === 'confirmed' && 'text-amber-400',
                                         order.status === 'preparing' && 'text-amber-400',
                                         order.status === 'in_delivery' && 'text-sky-400',
-                                        order.status === 'delivered' && 'text-emerald-400'
+                                        order.status === 'delivered' && 'text-emerald-400',
+                                        order.status === 'cancelled' && 'text-zinc-500'
                                       )}
                                     >
                                       {order.status === 'pending' && (locale === 'pl' ? 'Niepotwierdzone' : 'Непідтверджено')}
@@ -1103,6 +1176,7 @@ export function CustomerDrawer() {
                                       {order.status === 'preparing' && (locale === 'pl' ? 'W kuchni' : 'Готується')}
                                       {order.status === 'in_delivery' && (isPickup ? (locale === 'pl' ? 'Do odbioru' : 'Готово') : (locale === 'pl' ? 'W drodze' : 'В дорозі'))}
                                       {order.status === 'delivered' && (locale === 'pl' ? 'Dostarczone' : 'Виконано')}
+                                      {order.status === 'cancelled' && (locale === 'pl' ? 'Anulowane' : 'Скасовано')}
                                     </span>
                                   </div>
 

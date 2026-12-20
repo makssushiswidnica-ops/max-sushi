@@ -116,8 +116,26 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    // Самовідновлення при розсинхронізації localStorage vs HttpOnly куки
+    // (у нормальному випадку 0 додаткових запитів до Supabase!)
+    let accountSync: { phone: string; name?: string } | undefined;
+    const headerPhoneLast9 = extractPhoneLast9(req.headers.get('x-customer-phone'));
+    if (headerPhoneLast9 && headerPhoneLast9 !== last9) {
+      const { data: realCust } = await adminDb
+        .from('customers')
+        .select('phone,name')
+        .eq('id', session.id)
+        .maybeSingle();
+      if (realCust?.phone) {
+        accountSync = {
+          phone: String(realCust.phone),
+          name: realCust.name ? String(realCust.name) : undefined,
+        };
+      }
+    }
+
     const res = NextResponse.json(
-      { ok: true, orders },
+      { ok: true, orders, ...(accountSync ? { accountSync } : {}) },
       { headers: { 'Cache-Control': 'no-store' } }
     );
     if (shouldSetCookie) setCustomerSessionCookie(res, session);

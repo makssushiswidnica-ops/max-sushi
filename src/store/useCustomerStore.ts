@@ -119,7 +119,7 @@ interface CustomerState {
   checkBirthdayUsedThisYear: (phone?: string) => Promise<boolean>;
   registerCustomer: (params: { phone: string; name: string; password: string; email?: string }) => Promise<CustomerProfile>;
   loginUser: (identifier: string, password: string) => Promise<{ type: 'admin' | 'customer'; profile?: CustomerProfile }>;
-  updateProfile: (data: Partial<CustomerProfile>) => Promise<void>;
+  updateProfile: (data: Partial<CustomerProfile>) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   fetchCustomerOrders: () => Promise<Order[]>;
 }
@@ -736,7 +736,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
 
   updateProfile: async (data: Partial<CustomerProfile>) => {
     const current = get().customer;
-    if (!current) return;
+    if (!current) return { ok: false, error: 'notLoggedIn' };
 
     const updated: CustomerProfile = {
       ...current,
@@ -746,6 +746,32 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     // Не зберігаємо пароль у відкритому вигляді в localStorage
     const safeForLocal: CustomerProfile = { ...updated };
     delete safeForLocal.password;
+
+    // Спершу синхронізуємо з сервером, щоб не розсинхронізувати phone у localStorage з HttpOnly кукою
+    if (typeof window !== 'undefined' && isSupabaseConfigured && updated.phone) {
+      try {
+        const res = await fetch('/api/customer/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerId: current.id,
+            phone: updated.phone,
+            name: updated.name,
+            email: updated.email,
+            newPassword: data.password,
+            defaultAddress: updated.defaultAddress,
+            birthDate: updated.birthDate,
+            birthdayUsedYear: updated.birthdayUsedYear,
+            hadGuestOrders: updated.hadGuestOrders,
+            preferredLanguage: updated.preferredLanguage,
+          }),
+        });
+        if (res.status === 409) {
+          const errData = await res.json().catch(() => ({}));
+          return { ok: false, error: errData?.error || 'phoneAlreadyUsed' };
+        }
+      } catch {}
+    }
 
     if (typeof window !== 'undefined') {
       localStorage.setItem('max-sushi-customer', JSON.stringify(safeForLocal));
@@ -760,31 +786,11 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
       localStorage.setItem('max-sushi-customers-db', JSON.stringify(db));
     }
 
-    if (typeof window !== 'undefined' && isSupabaseConfigured && updated.phone) {
-      try {
-        await fetch('/api/customer/profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            customerId: updated.id,
-            phone: updated.phone,
-            name: updated.name,
-            email: updated.email,
-            newPassword: data.password,
-            defaultAddress: updated.defaultAddress,
-            birthDate: updated.birthDate,
-            birthdayUsedYear: updated.birthdayUsedYear,
-            hadGuestOrders: updated.hadGuestOrders,
-            preferredLanguage: updated.preferredLanguage,
-          }),
-        });
-      } catch {}
-    }
-
     set({
       customer: safeForLocal,
       ...(updated.birthdayUsedYear === new Date().getFullYear() ? { isBirthdayUsedThisYear: true } : {}),
     });
+    return { ok: true };
   },
 
   logout: () => {
@@ -803,24 +809,13 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
     const customer = get().customer;
     if (!customer || !customer.phone) return [];
 
-    const digits = normalizePhone(customer.phone).slice(-9);
+    let targetDigits = normalizePhone(customer.phone).slice(-9);
     const ordersMap = new Map<string, Order>();
 
-    // 1. Спочатку додаємо замовлення з LocalStorage
-    if (typeof window !== 'undefined') {
-      try {
-        const localOrders: Order[] = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
-        localOrders.forEach((o) => {
-          if (normalizePhone(o.phone).includes(digits)) {
-            ordersMap.set(o.id, o);
-          }
-        });
-      } catch (e) {
-        console.warn('Failed to read local orders:', e);
-      }
-    }
+    // 1. Захищене завантаження власних замовлень клієнта через серверний API (/api/customer/orders)
+    let serverLoaded = false;
+    const serverOrdersById = new Map<string, Order>();
 
-    // 2. Захищене завантаження власних замовлень клієнта через серверний API (/api/customer/orders)
     if (typeof window !== 'undefined' && isSupabaseConfigured) {
       try {
         const res = await fetch('/api/customer/orders', {
@@ -833,14 +828,75 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
         });
         if (res.ok) {
           const data = await res.json();
+          serverLoaded = true;
+
+          // Якщо виявилася розбіжність між localStorage та HttpOnly кукою — самовідновлюємо профіль!
+          if (data?.accountSync?.phone) {
+            const syncedPhone = String(data.accountSync.phone);
+            const syncedName = data.accountSync.name ? String(data.accountSync.name) : customer.name;
+            targetDigits = normalizePhone(syncedPhone).slice(-9);
+            const healedProfile: CustomerProfile = {
+              ...customer,
+              phone: syncedPhone,
+              name: syncedName,
+              savedAt: new Date().toISOString(),
+            };
+            delete healedProfile.password;
+            localStorage.setItem('max-sushi-customer', JSON.stringify(healedProfile));
+            set({ customer: healedProfile });
+          }
+
           if (Array.isArray(data?.orders)) {
             data.orders.forEach((ord: Order) => {
-              if (ord?.id) ordersMap.set(ord.id, ord);
+              if (ord?.id) {
+                ordersMap.set(ord.id, ord);
+                serverOrdersById.set(ord.id, ord);
+              }
             });
           }
+        } else {
+          console.warn('Customer orders API status:', res.status);
         }
       } catch (e) {
         console.warn('Failed to load customer orders from API:', e);
+      }
+    }
+
+    // 2. Синхронізація LocalStorage зі свіжими статусами сервера (щоб не залишався застарілий 'pending')
+    if (typeof window !== 'undefined') {
+      try {
+        const localOrders: Order[] = JSON.parse(localStorage.getItem('max-sushi-orders') || '[]');
+        if (Array.isArray(localOrders) && localOrders.length > 0) {
+          let localChanged = false;
+          const syncedLocal = localOrders.map((lo) => {
+            const srv = lo?.id ? serverOrdersById.get(lo.id) : undefined;
+            if (srv && srv.status !== lo.status) {
+              localChanged = true;
+              return { ...lo, status: srv.status };
+            }
+            return lo;
+          });
+          if (localChanged) {
+            localStorage.setItem('max-sushi-orders', JSON.stringify(syncedLocal));
+          }
+
+          // Підмішуємо локальні замовлення лише якщо сервер не відповів АБО це свіже замовлення (<5 хв)
+          const nowMs = Date.now();
+          syncedLocal.forEach((o) => {
+            if (!o?.id || ordersMap.has(o.id)) return;
+            if (!normalizePhone(o.phone).includes(targetDigits)) return;
+            if (!serverLoaded) {
+              ordersMap.set(o.id, o);
+            } else {
+              const createdMs = new Date(o.createdAt).getTime();
+              if (!isNaN(createdMs) && nowMs - createdMs < 5 * 60 * 1000) {
+                ordersMap.set(o.id, o);
+              }
+            }
+          });
+        }
+      } catch (e) {
+        console.warn('Failed to read/sync local orders:', e);
       }
     }
 
