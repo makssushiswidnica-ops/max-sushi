@@ -9,7 +9,7 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { useCustomerStore, normalizePhone, isBirthdayToday } from '@/store/useCustomerStore';
 import { useI18n } from '@/lib/i18nContext';
 import { brandTheme, getStoreStatus } from '@/config/theme';
-import { formatPrice, cn } from '@/lib/utils';
+import { formatPrice, getItemUnitPrice, cn } from '@/lib/utils';
 import { supabase, isSupabaseConfigured, fetchStoreSettings, SyncedStoreSettings } from '@/lib/supabase';
 
 interface HeaderProps {
@@ -501,7 +501,10 @@ export function Header({ initialStoreSettings }: HeaderProps = {}) {
 
   // Реактивне обчислення напряму з items, щоб зміна кошика оновлювала хедер миттєво
   const totalCount = items.reduce((sum, item) => sum + item.quantity, 0);
-  const subtotal = items.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+  const subtotal = items.reduce(
+    (sum, item) => (item.isGift ? sum : sum + getItemUnitPrice(item.product, item.selectedOptions) * item.quantity),
+    0
+  );
   const displayTotalCount = mounted ? totalCount : 0;
   const displaySubtotal = mounted ? subtotal : 0;
 

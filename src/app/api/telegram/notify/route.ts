@@ -151,7 +151,20 @@ function formatTelegramOrderMessage(order: Order): string {
     const optBakedP = prod.bakedPrice ?? prod.nutrition?.bakedPrice ?? catalogItem?.bakedPrice ?? 1;
     const optTempuraP = prod.tempuraPrice ?? prod.nutrition?.tempuraPrice ?? catalogItem?.tempuraPrice ?? 2;
 
+    const discountPercent = Math.max(
+      0,
+      Number(prod.discountPercent ?? prod.nutrition?.discountPercent ?? 0)
+    );
+    const rawBasePrice = Number(prod.price || 0);
+    const effectiveBasePrice =
+      discountPercent > 0
+        ? Math.round(rawBasePrice * (1 - discountPercent / 100))
+        : rawBasePrice;
+
     const badges: string[] = [];
+    if (discountPercent > 0 && !item.isGift) {
+      badges.push(`🏷 Знижка -${discountPercent}% (було ${rawBasePrice * qty} zł)`);
+    }
     if (item.selectedOptions?.sauce) {
       badges.push(`🥣 ${getSauceChoiceLabel(item.selectedOptions.sauce, 'pl')}`);
     }
@@ -162,11 +175,11 @@ function formatTelegramOrderMessage(order: Order): string {
     const extraPrice =
       (item.selectedOptions?.baked ? Number(optBakedP) : 0) +
       (item.selectedOptions?.tempura ? Number(optTempuraP) : 0);
-    const unitPrice = item.isGift ? 0 : Number(prod.price || 0) + extraPrice;
+    const unitPrice = item.isGift ? 0 : effectiveBasePrice + extraPrice;
     const lineTotal = unitPrice * qty;
 
     if (!item.isGift) {
-      const refBasePrice = catalogItem ? Number(catalogItem.price) : Number(prod.price || 0);
+      const refBasePrice = catalogItem ? Number(catalogItem.price) : rawBasePrice;
       calculatedRawItemsSum += (refBasePrice + extraPrice) * qty;
     }
 

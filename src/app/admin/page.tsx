@@ -1586,7 +1586,13 @@ export default function AdminPage() {
       .map((item) => {
         const prod = item.product || {};
         const title = typeof prod.name === 'object' ? (prod.name.pl || prod.name.uk || 'Pozycja') : (prod.name || 'Pozycja');
-        const price = Number(prod.price || 0);
+        const rawBasePrice = Number(prod.price || 0);
+        const discPct = Math.max(0, Number((prod as any).discountPercent ?? (prod as any).nutrition?.discountPercent ?? 0));
+        const effectiveBase = discPct > 0 ? Math.round(rawBasePrice * (1 - discPct / 100)) : rawBasePrice;
+        const extraOptsPrice =
+          (item.selectedOptions?.baked ? Number(prod.bakedPrice ?? (prod as any).nutrition?.bakedPrice ?? 1) : 0) +
+          (item.selectedOptions?.tempura ? Number(prod.tempuraPrice ?? (prod as any).nutrition?.tempuraPrice ?? 2) : 0);
+        const price = effectiveBase + extraOptsPrice;
 
         // Пошук коду каси (PLU) страви з обʼєкта страви або зі списку меню
         const matchedProduct = products.find(
@@ -3779,7 +3785,13 @@ export default function AdminPage() {
                     : prod.name || 'Страва';
                 const titlePl =
                   typeof prod.name === 'object' ? prod.name.pl : '';
-                const price = Number(prod.price || 0);
+                const rawBasePrice = Number(prod.price || 0);
+                const discPct = Math.max(0, Number((prod as any).discountPercent ?? (prod as any).nutrition?.discountPercent ?? 0));
+                const effectiveBase = discPct > 0 ? Math.round(rawBasePrice * (1 - discPct / 100)) : rawBasePrice;
+                const extraOptsPrice =
+                  (item.selectedOptions?.baked ? Number(prod.bakedPrice ?? (prod as any).nutrition?.bakedPrice ?? 1) : 0) +
+                  (item.selectedOptions?.tempura ? Number(prod.tempuraPrice ?? (prod as any).nutrition?.tempuraPrice ?? 2) : 0);
+                const price = effectiveBase + extraOptsPrice;
                 const itemSku =
                   prod.sku ||
                   (prod as any).nutrition?.sku ||

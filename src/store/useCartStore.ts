@@ -14,6 +14,65 @@ export function isSameProductOptions(a?: SelectedProductOptions, b?: SelectedPro
   );
 }
 
+function syncCartItemsWithMenu(items: CartItem[], menuProducts: Product[]): CartItem[] {
+  if (!Array.isArray(items) || items.length === 0 || !Array.isArray(menuProducts) || menuProducts.length === 0) {
+    return items;
+  }
+  const byId = new Map(menuProducts.map((p) => [p.id, p]));
+  let changed = false;
+
+  const refreshed = items.map((item) => {
+    if (!item || item.isGift || !item.product?.id) return item;
+    // Комбо-набори подій мають власну динамічну ціну — не затираємо їх каталогом
+    if (
+      (item.product as any).isEventCombo ||
+      (item.product.comboItems && item.product.comboItems.length > 0) ||
+      item.product.categoryId === 'event-promos' ||
+      (typeof item.product.id === 'string' && item.product.id.startsWith('combo-'))
+    ) {
+      return item;
+    }
+
+    const fresh = byId.get(item.product.id);
+    if (!fresh) return item;
+
+    const freshPrice = Number(fresh.price);
+    const freshDiscount = (fresh.discountPercent || 0) as 0 | 10 | 15;
+    const freshBaked = fresh.bakedPrice !== undefined ? Number(fresh.bakedPrice) : item.product.bakedPrice;
+    const freshTempura = fresh.tempuraPrice !== undefined ? Number(fresh.tempuraPrice) : item.product.tempuraPrice;
+    const freshBadge = fresh.badge;
+    const freshCategory = fresh.categoryId;
+    const freshSku = fresh.sku || item.product.sku;
+
+    const hasDiff =
+      Number(item.product.price) !== freshPrice ||
+      Number(item.product.discountPercent || 0) !== Number(freshDiscount) ||
+      item.product.bakedPrice !== freshBaked ||
+      item.product.tempuraPrice !== freshTempura ||
+      item.product.badge !== freshBadge ||
+      item.product.categoryId !== freshCategory ||
+      item.product.sku !== freshSku;
+
+    if (!hasDiff) return item;
+    changed = true;
+    return {
+      ...item,
+      product: {
+        ...item.product,
+        price: freshPrice,
+        discountPercent: freshDiscount,
+        bakedPrice: freshBaked,
+        tempuraPrice: freshTempura,
+        badge: freshBadge,
+        categoryId: freshCategory,
+        sku: freshSku,
+      },
+    };
+  });
+
+  return changed ? refreshed : items;
+}
+
 function syncGiftItem(items: CartItem[], menuProducts: Product[]): CartItem[] {
   try {
     const settings = useSettingsStore.getState();
@@ -166,9 +225,12 @@ export const useCartStore = create<CartState>()(
       setMenuProducts: (products: Product[]) => {
         set((state) => {
           const latestItems = readLatestPersistedItems(state.items);
+          // Актуалізуємо ціни та знижки товарів у кошику з актуального меню Supabase
+          // (щоб не залишались застарілі знижки з localStorage, наприклад -15% після завершення акції!)
+          const refreshedItems = syncCartItemsWithMenu(latestItems, products);
           return {
             menuProducts: products,
-            items: syncGiftItem(latestItems, products),
+            items: syncGiftItem(refreshedItems, products),
           };
         });
       },
