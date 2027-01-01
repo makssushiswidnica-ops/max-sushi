@@ -26,6 +26,9 @@ import {
   ChevronRight,
   Calendar,
   RefreshCw,
+  Copy,
+  MessageSquare,
+  ExternalLink,
 } from 'lucide-react';
 import { Drawer } from '@/components/ui/Drawer';
 import { useCustomerStore } from '@/store/useCustomerStore';
@@ -87,9 +90,7 @@ export function CustomerDrawer() {
   const [loginPassword, setLoginPassword] = useState('');
 
   // Поля відновлення пароля
-  const [forgotIdentifier, setForgotIdentifier] = useState('');
-  const [forgotSuccessMessage, setForgotSuccessMessage] = useState('');
-  const [forgotPhoneGuide, setForgotPhoneGuide] = useState(false);
+  const [copiedResetPhone, setCopiedResetPhone] = useState(false);
 
   // Поля реєстрації
   const [regPhone, setRegPhone] = useState('');
@@ -458,21 +459,13 @@ export function CustomerDrawer() {
     }
   };
 
-  // Скидання / відновлення пароля (клієнти зберігаються у public.customers, не в Supabase Auth)
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setForgotSuccessMessage('');
-    setForgotPhoneGuide(false);
-
-    const val = forgotIdentifier.trim();
-    if (!val) {
-      setAuthError(locale === 'pl' ? 'Podaj e-mail lub numer telefonu' : 'Вкажіть e-mail або номер телефону');
-      return;
-    }
-
-    // Чесно показуємо інструкцію для миттєвого скидання адміністратором (без фейкового resetPasswordForEmail)
-    setForgotPhoneGuide(true);
+  // Копіювання номера телефону для SMS
+  const handleCopyResetPhone = async () => {
+    try {
+      await navigator.clipboard?.writeText('+48 791 744 048');
+      setCopiedResetPhone(true);
+      setTimeout(() => setCopiedResetPhone(false), 2000);
+    } catch {}
   };
 
   // Збереження оновлень профілю
@@ -876,8 +869,7 @@ export function CustomerDrawer() {
                     type="button"
                     onClick={() => {
                       setAuthError('');
-                      setForgotSuccessMessage('');
-                      setForgotPhoneGuide(false);
+                      setCopiedResetPhone(false);
                       setAuthMode('forgot_password');
                     }}
                     className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer"
@@ -918,81 +910,79 @@ export function CustomerDrawer() {
           )}
 
           {authMode === 'forgot_password' && (
-            <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
+            <div className="space-y-4">
               <div className="space-y-1">
                 <h3 className="text-sm font-black text-white uppercase tracking-wider">
                   {locale === 'pl' ? 'Odzyskiwanie hasła' : 'Відновлення доступу'}
                 </h3>
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-zinc-400 leading-relaxed">
                   {locale === 'pl'
-                    ? 'Wpisz swój e-mail lub numer telefonu powiązany z kontem'
-                    : 'Введіть email або номер телефону, вказаний при реєстрації'}
+                    ? 'Aby otrzymać tymczasowe hasło, napisz do naszych administratorów i podaj swój numer telefonu lub e-mail.'
+                    : 'Щоб отримати тимчасовий пароль, напишіть нашим адміністраторам та вкажіть свій номер телефону або e-mail.'}
                 </p>
               </div>
 
-              {forgotSuccessMessage && (
-                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
-                  <span>{forgotSuccessMessage}</span>
-                </div>
-              )}
-
-              {forgotPhoneGuide && (
-                <div className="p-3.5 rounded-xl bg-[#1a1a26] border border-amber-500/30 text-zinc-300 text-xs space-y-2">
-                  <div className="flex items-center gap-2 font-bold text-amber-400">
-                    <Phone className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>{locale === 'pl' ? 'Szybki reset hasła' : 'Швидке скидання пароля'}</span>
-                  </div>
-                  <p className="leading-relaxed text-[11px] text-zinc-400">
-                    {locale === 'pl'
-                      ? 'Napisz do nas lub zadzwoń, podając swój numer telefonu lub e-mail — natychmiast nadamy nowe tymczasowe hasło: '
-                      : 'Напишіть або зателефонуйте нам, вказавши свій номер телефону чи e-mail — ми миттєво видамо тимчасовий пароль: '}
-                    <strong className="text-white">+48 791 744 048</strong>
-                    {locale === 'pl' ? ' lub Instagram ' : ' або Instagram '}
-                    <strong className="text-white">@makssushi_swidnica</strong>.
-                    {locale === 'pl' ? ' Po zalogowaniu zmienisz je w profilu.' : ' Після входу його можна змінити в профілі.'}
-                  </p>
+              <div className="space-y-2.5">
+                {/* Номер для SMS з кнопкою копіювання */}
+                <div className="p-3 rounded-xl bg-[#14141c] border border-white/10 flex items-center justify-between gap-2">
                   <a
-                    href="tel:+48791744048"
-                    className="inline-flex items-center justify-center gap-1.5 w-full py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg font-bold text-xs transition-colors"
+                    href="sms:+48791744048"
+                    className="flex items-center gap-2.5 min-w-0 group"
                   >
-                    <Phone className="w-3.5 h-3.5" />
-                    <span>+48 791 744 048</span>
+                    <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                      <MessageSquare className="w-4 h-4 text-amber-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                        {locale === 'pl' ? 'SMS do administratora' : 'SMS адміністратору'}
+                      </div>
+                      <div className="text-sm font-mono font-black text-white group-hover:text-amber-300 transition-colors">
+                        +48 791 744 048
+                      </div>
+                    </div>
                   </a>
+                  <button
+                    type="button"
+                    onClick={handleCopyResetPhone}
+                    aria-label={locale === 'pl' ? 'Kopiuj numer' : 'Скопіювати номер'}
+                    title={locale === 'pl' ? 'Kopiuj numer' : 'Скопіювати номер'}
+                    className={cn(
+                      'p-2 rounded-lg border transition-colors cursor-pointer shrink-0',
+                      copiedResetPhone
+                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-zinc-300 hover:text-white'
+                    )}
+                  >
+                    {copiedResetPhone ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  </button>
                 </div>
-              )}
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-zinc-300 flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-[#e50914]" />
-                  <span>{locale === 'pl' ? 'E-mail lub Numer telefonu' : 'E-mail або Номер телефону'} *</span>
-                </label>
-                <input
-                  type="text"
-                  value={forgotIdentifier}
-                  onChange={(e) => setForgotIdentifier(e.target.value)}
-                  placeholder="np. jan@example.com / 500 000 000"
-                  required
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#14141c] border border-white/10 focus:border-[#e50914] focus:ring-1 focus:ring-[#e50914] text-white text-sm placeholder:text-zinc-600 outline-hidden transition-all"
-                />
+                {/* Пряме посилання на Instagram Direct */}
+                <a
+                  href="https://ig.me/m/makssushi_swidnica"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-3 rounded-xl bg-gradient-to-r from-[#e50914]/15 via-[#c13584]/15 to-[#833ab4]/15 hover:from-[#e50914]/25 hover:via-[#c13584]/25 hover:to-[#833ab4]/25 border border-white/15 flex items-center justify-between gap-2 transition-all group"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                      Instagram Direct
+                    </div>
+                    <div className="text-sm font-black text-white group-hover:text-rose-200 transition-colors">
+                      @makssushi_swidnica
+                    </div>
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-zinc-300 group-hover:text-white shrink-0" />
+                </a>
               </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                style={{
-                  clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
-                }}
-                className="w-full py-3 px-4 bg-[#e50914] hover:bg-[#f4222d] active:scale-[0.98] text-white font-black text-xs sm:text-sm uppercase tracking-wider transition-all duration-200 cursor-pointer shadow-lg shadow-[#e50914]/30 flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                {isSubmitting ? (
-                  <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <span>{locale === 'pl' ? 'Wyślij instrukcję' : 'Надіслати інструкцію'}</span>
-                )}
-              </button>
+              <p className="text-[11px] text-zinc-400 leading-relaxed bg-[#14141c]/70 border border-white/5 rounded-xl p-3">
+                {locale === 'pl'
+                  ? 'Gdy administrator prześle Ci tymczasowe hasło, zaloguj się i w zakładce „Profil” ustaw własne hasło.'
+                  : 'Після того як адміністратор надішле тимчасовий пароль, увійдіть на сайт — і у вкладці «Профіль» зможете замінити його на власний.'}
+              </p>
 
-              <div className="text-center pt-2">
+              <div className="text-center pt-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1004,7 +994,7 @@ export function CustomerDrawer() {
                   ← {locale === 'pl' ? 'Wróć do logowania' : 'Повернутися до входу'}
                 </button>
               </div>
-            </form>
+            </div>
           )}
         </div>
       ) : (
