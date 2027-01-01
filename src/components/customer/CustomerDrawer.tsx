@@ -455,7 +455,7 @@ export function CustomerDrawer() {
     }
   };
 
-  // Скидання / відновлення пароля
+  // Скидання / відновлення пароля (клієнти зберігаються у public.customers, не в Supabase Auth)
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -468,29 +468,8 @@ export function CustomerDrawer() {
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      if (val.includes('@')) {
-        const { error } = await supabase.auth.resetPasswordForEmail(val, {
-          redirectTo: typeof window !== 'undefined' ? `${window.location.origin}/auth/callback?type=recovery` : undefined,
-        });
-        if (error) {
-          setAuthError(error.message);
-        } else {
-          setForgotSuccessMessage(
-            locale === 'pl'
-              ? 'Wysłaliśmy link do zmiany hasła na Twój adres e-mail! Sprawdź skrzynkę odbiorczą oraz folder SPAM.'
-              : 'Посилання для скидання пароля надіслано на вашу електронну адресу! Перевірте скриньку (включно зі спамом).'
-          );
-        }
-      } else {
-        setForgotPhoneGuide(true);
-      }
-    } catch (err: any) {
-      setAuthError(err?.message || (locale === 'pl' ? 'Błąd resetowania hasła' : 'Помилка скидання пароля'));
-    } finally {
-      setIsSubmitting(false);
-    }
+    // Чесно показуємо інструкцію для миттєвого скидання адміністратором (без фейкового resetPasswordForEmail)
+    setForgotPhoneGuide(true);
   };
 
   // Збереження оновлень профілю
@@ -931,16 +910,16 @@ export function CustomerDrawer() {
                 <div className="p-3.5 rounded-xl bg-[#1a1a26] border border-amber-500/30 text-zinc-300 text-xs space-y-2">
                   <div className="flex items-center gap-2 font-bold text-amber-400">
                     <Phone className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>{locale === 'pl' ? 'Reset hasła przez telefon' : 'Відновлення за номером телефону'}</span>
+                    <span>{locale === 'pl' ? 'Szybki reset hasła' : 'Швидке скидання пароля'}</span>
                   </div>
                   <p className="leading-relaxed text-[11px] text-zinc-400">
                     {locale === 'pl'
-                      ? 'Dla kont zarejestrowanych samym numerem telefonu, prosimy o kontakt telefoniczny z obsługą pod numerem '
-                      : 'Для акаунтів, зареєстрованих за номером телефону, зверніться до нашого адміністратора за номером '}
+                      ? 'Napisz do nas lub zadzwoń, podając swój numer telefonu lub e-mail — natychmiast nadamy nowe tymczasowe hasło: '
+                      : 'Напишіть або зателефонуйте нам, вказавши свій номер телефону чи e-mail — ми миттєво видамо тимчасовий пароль: '}
                     <strong className="text-white">+48 791 744 048</strong>
-                    {locale === 'pl' ? ' lub na Instagramie ' : ' або в Instagram '}
+                    {locale === 'pl' ? ' lub Instagram ' : ' або Instagram '}
                     <strong className="text-white">@makssushi_swidnica</strong>.
-                    {locale === 'pl' ? ' Natychmiast zresetujemy hasło!' : ' Ми миттєво допоможемо відновити доступ!'}
+                    {locale === 'pl' ? ' Po zalogowaniu zmienisz je w profilu.' : ' Після входу його можна змінити в профілі.'}
                   </p>
                   <a
                     href="tel:+48791744048"

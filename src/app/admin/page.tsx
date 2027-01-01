@@ -429,6 +429,63 @@ export default function AdminPage() {
   const [mktSoundEnabled, setMktSoundEnabled] = useState<boolean>(storeSettings.soundNotificationsEnabled);
   const [pushStatus, setPushStatus] = useState<string>('default');
   const [unreadOrderCount, setUnreadOrderCount] = useState<number>(0);
+
+  // Швидке скидання пароля клієнта в адмінці (без сторонніх поштових сервісів)
+  const [resetCustQuery, setResetCustQuery] = useState<string>('');
+  const [isResettingCustPass, setIsResettingCustPass] = useState<boolean>(false);
+  const [resetCustError, setResetCustError] = useState<string>('');
+  const [resetCustResult, setResetCustResult] = useState<{
+    name: string;
+    phone: string;
+    email?: string;
+    tempPassword: string;
+  } | null>(null);
+  const [copiedTempPass, setCopiedTempPass] = useState<boolean>(false);
+
+  const handleAdminResetCustomerPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = resetCustQuery.trim();
+    if (!q) {
+      setResetCustError('Введіть номер телефону або e-mail клієнта');
+      return;
+    }
+    setIsResettingCustPass(true);
+    setResetCustError('');
+    setResetCustResult(null);
+    setCopiedTempPass(false);
+    try {
+      const { data: sessData } = await supabase.auth.getSession();
+      const token = sessData?.session?.access_token;
+      if (!token) {
+        setResetCustError('Сесія адміністратора завершилась. Перезайдіть в адмінку.');
+        return;
+      }
+      const res = await fetch('/api/admin/customer-reset-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ query: q }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setResetCustError(data?.error || 'Не вдалося скинути пароль');
+        return;
+      }
+      setResetCustResult({
+        name: data.customer.name,
+        phone: data.customer.phone,
+        email: data.customer.email,
+        tempPassword: data.tempPassword,
+      });
+      showToast(`Пароль для ${data.customer.name} скинуто!`);
+    } catch (err: any) {
+      setResetCustError(err?.message || 'Помилка мережі');
+    } finally {
+      setIsResettingCustPass(false);
+    }
+  };
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Ініціалізація та розблокування аудіо браузера при першій взаємодії
@@ -7904,6 +7961,90 @@ export default function AdminPage() {
                 </p>
                 <p className="text-[11px] text-zinc-500 mt-1">Права доступу: Головний адміністратор</p>
               </div>
+            </div>
+
+            {/* Швидке скидання пароля клієнта в 1 клік */}
+            <div className="pt-5 border-t border-white/10 space-y-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-black text-white uppercase tracking-wide flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Скидання пароля клієнта</span>
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Якщо клієнт забув пароль — введіть його номер телефону або e-mail, щоб миттєво видати тимчасовий пароль.
+                </p>
+              </div>
+
+              <form onSubmit={handleAdminResetCustomerPassword} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  value={resetCustQuery}
+                  onChange={(e) => {
+                    setResetCustQuery(e.target.value);
+                    if (resetCustError) setResetCustError('');
+                  }}
+                  placeholder="Напр.: 667014055 або client@email.com"
+                  className="flex-1 bg-[#14141f] border border-white/10 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isResettingCustPass}
+                  style={{
+                    clipPath: 'polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px)',
+                  }}
+                  className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 shrink-0"
+                >
+                  {isResettingCustPass ? (
+                    <span className="inline-block w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Скинути пароль</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {resetCustError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{resetCustError}</span>
+                </div>
+              )}
+
+              {resetCustResult && (
+                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="text-emerald-300 font-bold">
+                      Пароль скинуто для: <span className="text-white">{resetCustResult.name}</span> ({resetCustResult.phone})
+                    </div>
+                    {resetCustResult.email && (
+                      <span className="text-[11px] text-zinc-400">{resetCustResult.email}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-zinc-300">Новий тимчасовий пароль:</span>
+                    <code className="px-3 py-1 rounded-lg bg-black/50 border border-emerald-500/40 text-emerald-300 font-mono font-black text-sm tracking-wider select-all">
+                      {resetCustResult.tempPassword}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(resetCustResult.tempPassword);
+                        setCopiedTempPass(true);
+                        setTimeout(() => setCopiedTempPass(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      {copiedTempPass ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedTempPass ? 'Скопійовано!' : 'Копіювати'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    Надішліть цей пароль клієнту (у Instagram / SMS). Після входу він зможе змінити його на свій у профілі.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         )}
